@@ -686,6 +686,14 @@
           </label>
         </div>
       </div>
+      <div id="advice-list-market"></div>
+      <div id="advice-list-buy" class="advice-list"></div>
+      <div id="advice-list-sell" class="advice-list d-none"></div>
+      <div id="advice-list-ops" class="advice-list d-none"></div>
+      <div id="advice-list-active" class="d-none"></div>
+      <div id="advice-list-cross" class="advice-list d-none">
+        <p class="text-secondary" data-i18n="crossHint">Циклы обмена из одной валюты в другую и обратно появятся после расчета.</p>
+      </div>
       <section class="portfolio-advice-panel" aria-live="polite">
         <div class="portfolio-advice-heading">
           <div>
@@ -695,17 +703,12 @@
           </div>
           <button id="refresh-position-advice" class="btn btn-outline-light btn-sm" type="button" data-i18n="portfolioAdviceRefresh">Пересчитать</button>
         </div>
-        <div class="portfolio-advice-launch">
-          <a href="/static/launch-21.html" target="_blank" rel="noopener noreferrer" data-i18n="portfolioLaunchTitle">Старт лиги · первые 21 день</a>
-          <p class="text-secondary" data-i18n="portfolioLaunchText">На обеих проверенных лигах ранняя покупка божественных опередила недельные сигналы. Сравните вход сразу, тремя частями и на 7-й день.</p>
-        </div>
         <div class="portfolio-advice-controls">
           <label class="form-field"><span data-i18n="portfolioAdviceCapital">Капитал, сферы возвышения</span><input id="position-advice-capital" class="form-control" type="number" min="0" step="1" value="1000"></label>
           <label class="form-field"><span data-i18n="portfolioAdviceSpread">Полный спред, %</span><input id="position-advice-spread" class="form-control" type="number" min="0" step="0.1" value="4"></label>
           <label class="form-field"><span data-i18n="portfolioAdviceHolding">Уже на руках</span><select id="position-advice-holding" class="form-select"><option value="exalted" data-i18n="currencyExalted">Сфера возвышения</option><option value="divine" data-i18n="currencyDivine">Божественная сфера</option><option value="chaos" data-i18n="currencyChaos">Сфера хаоса</option></select></label>
         </div>
         <div id="position-advice-result"><p class="text-secondary" data-i18n="portfolioAdviceLoading">Загружаю рекомендацию…</p></div>
-        <a class="portfolio-advice-report" href="/reports/position-advice/weekly" target="_blank" rel="noopener noreferrer" data-i18n="portfolioAdviceWeeklyLink">Проверка по неделям на двух лигах</a>
       </section>
       <section class="currency-signals-panel" aria-live="polite">
         <div class="currency-signals-head">
@@ -721,14 +724,6 @@
         </div>
         <div id="currency-signals-result"><p class="text-secondary" data-i18n="currencySignalsEmpty">Выберите валюту, чтобы посмотреть сигнал.</p></div>
       </section>
-      <div id="advice-list-market"></div>
-      <div id="advice-list-buy" class="advice-list"></div>
-      <div id="advice-list-sell" class="advice-list d-none"></div>
-      <div id="advice-list-ops" class="advice-list d-none"></div>
-      <div id="advice-list-active" class="d-none"></div>
-      <div id="advice-list-cross" class="advice-list d-none">
-        <p class="text-secondary" data-i18n="crossHint">Циклы обмена из одной валюты в другую и обратно появятся после расчета.</p>
-      </div>
     </section>
 
     <div id="live-error" class="alert alert-danger d-none" role="alert" data-main-control-views="market signals"></div>
@@ -774,6 +769,6 @@
 {% endblock %}
 {% block scripts %}
 <script>
-initLiveTrade();
+initLiveTrade({{ trade_static_fallback | default({}) | tojson }});
 </script>
 {% endblock %}

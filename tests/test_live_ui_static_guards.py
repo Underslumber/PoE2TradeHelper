@@ -52,11 +52,12 @@ def test_live_ui_keeps_navigation_when_static_reference_is_unavailable() -> None
     assert "fallbackTradeLeagues()" in app_js
     assert "fetchJsonWithTimeout('/api/trade/leagues', LEAGUES_REFERENCE_TIMEOUT_MS)" in app_js
     assert "fetchJsonWithTimeout('/api/trade/static', STATIC_REFERENCE_TIMEOUT_MS)" in app_js
-    assert "fallbackStaticCategories()" in app_js
     assert "const leaguesLoadFailed = Boolean(leaguesResult.error) || !leaguesResponse?.ok || leaguesData.error" in app_js
     assert "const staticLoadFailed = Boolean(staticResult.error) || !staticResponse?.ok || staticData.error" in app_js
     assert "state.leagues = leaguesLoadFailed ? fallbackTradeLeagues()" in app_js
-    assert "state.categories = staticLoadFailed ? fallbackStaticCategories()" in app_js
+    assert "const catalog = staticLoadFailed ? staticFallback : staticData" in app_js
+    init = app_js.split("async function initLiveTrade", 1)[1]
+    assert init.index("switchMainView(button.dataset.mainTab)") < init.index("await Promise.all([")
     assert "if (leaguesLoadFailed || staticLoadFailed)" in app_js
 
 
@@ -317,3 +318,16 @@ def test_live_ui_has_cmdk_drawer_and_sonner_toasts() -> None:
     assert ".cmdk-modal" in app_css
     assert "cmdkGroupItems: 'Позиции рынка'" in i18n_js
     assert "cmdkGroupItems: 'Market items'" in i18n_js
+
+
+
+def test_signals_page_prioritizes_metrics_over_news_and_links() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    template = (root / "app" / "web" / "templates" / "live.html").read_text(encoding="utf-8")
+
+    assert "portfolio-advice-launch" not in template
+    assert "portfolio-advice-report" not in template
+    assert template.index('id="advice-list-market"') < template.index('class="portfolio-advice-panel"')
+    assert "currencySignalsOfficialNews" not in app_js
+    assert "eventHotspots" in app_js

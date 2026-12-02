@@ -283,40 +283,6 @@ function fallbackTradeLeagues() {
   ];
 }
 
-function fallbackStaticCategories() {
-  return {
-    Currency: [
-      { id: 'exalted', text: 'Exalted Orb', text_ru: 'Сфера возвышения', image: null },
-      { id: 'divine', text: 'Divine Orb', text_ru: 'Божественная сфера', image: null },
-      { id: 'chaos', text: 'Chaos Orb', text_ru: 'Сфера хаоса', image: null },
-    ],
-    Fragments: [
-      { id: 'deadly-fate', text: 'Deadly Fate', text_ru: 'Смертельный конец', image: null },
-      { id: 'victorious-fate', text: 'Victorious Fate', text_ru: 'Победный конец', image: null },
-      { id: 'cowardly-fate', text: 'Cowardly Fate', text_ru: 'Трусливый конец', image: null },
-    ],
-  };
-}
-
-function fallbackStaticCategoryMeta(categories) {
-  return [
-    {
-      id: 'Currency',
-      label: 'Currency',
-      label_ru: 'Валюта',
-      count: categories.Currency?.length || 0,
-      icon: null,
-    },
-    ...(categories.Fragments?.length ? [{
-      id: 'Fragments',
-      label: 'Fragments',
-      label_ru: 'Фрагменты',
-      count: categories.Fragments.length,
-      icon: null,
-    }] : []),
-  ];
-}
-
 // DOM helpers
 
 function byId(id) {
@@ -2417,8 +2383,6 @@ function renderCurrencySignals(signals) {
   const weekly = signals.weekly || {};
   const weeks = Array.isArray(weekly.weeks) ? weekly.weeks : [];
   const weekdays = Array.isArray(weekly.weekdays) ? weekly.weekdays : [];
-  const events = Array.isArray(signals.events) ? signals.events.filter(event => event.status !== 'unrelated' && event.event_scope !== 'unrelated') : [];
-  const news = Array.isArray(signals.official_news?.items) ? signals.official_news.items : [];
   const hint = signals.hint || (signals.stale ? 'stale' : 'insufficient');
   const hintClass = ['momentum_up', 'momentum_down'].includes(hint) ? hint : 'neutral';
   const forecast = optionalFiniteNumber(weekly.forecast_pct);
@@ -2444,33 +2408,6 @@ function renderCurrencySignals(signals) {
       return `<span><small>${escapeHtml(label)}</small><strong>${signalPercent(item.median_pct)}</strong><small>${t('currencySignalsSamples')}: ${formatAmount(item.count || 0)}</small></span>`;
     }).join('')}</div>`
     : `<p class="text-secondary">${t('currencySignalsWeekdaysEmpty')}</p>`;
-  const eventRows = events.length ? events.map(event => {
-    const url = safeExternalUrl(event.source_url);
-    const title = state.lang === 'ru' ? (event.title_ru || event.title_en) : (event.title_en || event.title_ru);
-    const priceChange = optionalFiniteNumber(event.change_pct);
-    const priceAdjusted = optionalFiniteNumber(event.adjusted_pct);
-    const activityChange = optionalFiniteNumber(event.activity_change_pct);
-    const activityAdjusted = optionalFiniteNumber(event.activity_adjusted_pct);
-    const overlapDates = Array.isArray(event.overlapping_event_dates) ? event.overlapping_event_dates.map(signalDate).join(', ') : '';
-    const overlap = Number(event.overlap_count || 0);
-    const actionHint = event.action_code === 'reduce_size'
-      ? t('currencySignalsReduceSize')
-      : event.action_code === 'mixed_events'
-        ? t('currencySignalsMixedEvents')
-        : '';
-    const pre = `${formatAmount(event.pre_observations || 0)}/${formatAmount(event.pre_required || 0)}`;
-    const post = `${formatAmount(event.post_observations || 0)}/${formatAmount(event.post_required || 0)}`;
-    const dayChange = optionalFiniteNumber(event.day_change_pct);
-    return `<li><span>${escapeHtml(signalDate(event.date))} · ${escapeHtml(title || t('currencySignalsEventUnknown'))}</span><div class="currency-signals-event-metrics"><span><small>${t('currencySignalsPriceEffect')} (${t('currencySignalsRaw')}/${t('currencySignalsAdjusted')}):</small><strong>${priceChange === null ? t('currencySignalsUnconfirmed') : signalPercent(priceChange)} / ${priceAdjusted === null ? t('currencySignalsUnconfirmed') : signalPercent(priceAdjusted)}</strong></span><span><small>${t('currencySignalsActivityEffect')} (${t('currencySignalsRaw')}/${t('currencySignalsAdjusted')}):</small><strong>${signalPercent(activityChange)} / ${signalPercent(activityAdjusted)}</strong></span>${dayChange === null ? '' : `<small>${t('currencySignalsDayChange')}: ${signalPercent(dayChange)}</small>`}<small>${t('currencySignalsWindowCoverage')}: ${pre} · ${post}${event.overlaps_known_events ? ` · ${t('currencySignalsOverlaps')}: ${overlap || 2}${overlapDates ? ` (${escapeHtml(overlapDates)})` : ''}` : ''}${actionHint ? ` · <strong>${escapeHtml(actionHint)}</strong>` : ''}</small></div>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${t('currencySignalsSource')}</a>` : ''}</li>`;
-  }).join('') : `<li class="text-secondary">${t('currencySignalsEventsEmpty')}</li>`;
-  const newsRows = news.length ? news.map(item => {
-    const url = safeExternalUrl(item.source_url);
-    const patchVersion = String(item.title || '').match(/\b\d+\.\d+(?:\.\d+)?[a-z]?\b/i)?.[0];
-    const title = state.lang === 'ru'
-      ? (patchVersion ? `${t('currencySignalsPatchUpdate')} ${patchVersion}` : t('currencySignalsGggNews'))
-      : (item.title || t('currencySignalsGggNews'));
-    return `<li><span>${escapeHtml(signalDate(item.date))} · ${escapeHtml(title)}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${t('currencySignalsReadEnglish')}</a>` : ''}</li>`;
-  }).join('') : `<li class="text-secondary">${signals.official_news?.available === false ? t('currencySignalsNewsUnavailable') : t('currencySignalsNewsEmpty')}</li>`;
   const weekdayValidation = weekly.weekday_validation;
   const validationText = weekdayValidation
     ? `${t('currencySignalsBestDayFirstHalf')}: ${signalWeekdayLabel(weekdayValidation.weekday)} ${signalPercent(weekdayValidation.train_median_pct)}; ${t('currencySignalsSecondHalf')}: ${signalPercent(weekdayValidation.test_median_pct)}; ${t('currencySignalsAboveTrend')} ${formatAmount(weekdayValidation.positive_count || 0)}/${formatAmount(weekdayValidation.test_count || 0)} ${t('currencySignalsWeeksLabel')}.`
@@ -2500,8 +2437,6 @@ function renderCurrencySignals(signals) {
     </section>
     <section class="currency-signals-phase"><strong>${t('currencySignalsPhase')}: ${escapeHtml(phaseName)} · ${signalPercent(phase.median_pct)}</strong><small>${phaseSamples.length} ${t('currencySignalsAnalogues')}: ${phaseSamplesLabel}</small></section>
     <section class="currency-signals-subsection"><h5>${t('currencySignalsWeekdayPattern')}</h5>${seasonality}<p class="currency-forecast-note currency-signals-validation">${escapeHtml(validationText)}</p></section>
-    <section class="currency-signals-subsection"><h5>${t('currencySignalsEvents')}</h5><ul class="currency-signals-list">${eventRows}</ul></section>
-    <section class="currency-signals-subsection"><h5>${t('currencySignalsOfficialNews')}</h5><ul class="currency-signals-list">${newsRows}</ul></section>
     ${signals.source ? `<small class="currency-signals-source">${t('currencySignalsDataSource')}: ${escapeHtml(signals.source)}</small>` : ''}
   `;
 }
@@ -6426,6 +6361,67 @@ function renderSparkline(values, options = {}) {
       ctx.fillText(tag, plotL + 12, Math.max(priceT + 10, ey - 10));
     }
 
+    // Contextual clickable GGG event markers strictly inside visible chart window
+    localState.eventHotspots = [];
+    if (showLevels && state.currencyAnalysis?.signals) {
+      const rawEvents = [
+        ...(Array.isArray(state.currencyAnalysis.signals.events) ? state.currencyAnalysis.signals.events : []),
+        ...(Array.isArray(state.currencyAnalysis.signals.official_news?.items) ? state.currencyAnalysis.signals.official_news.items : []),
+      ];
+      const minTs = visible[0].ts;
+      const maxTs = visible[n - 1].ts;
+      const seenDates = new Set();
+      rawEvents.forEach(ev => {
+        const dateStr = String(ev?.date || '').slice(0, 10);
+        if (!dateStr || seenDates.has(dateStr)) return;
+        const evTs = Math.floor(Date.parse(`${dateStr}T12:00:00Z`) / 1000);
+        if (!Number.isFinite(evTs) || evTs < minTs || evTs > maxTs) return;
+        const url = safeExternalUrl(ev?.source_url);
+        if (!url) return;
+        seenDates.add(dateStr);
+        let nearestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < n; i += 1) {
+          const dist = Math.abs(visible[i].ts - evTs);
+          if (dist < bestDist) {
+            bestDist = dist;
+            nearestIdx = i;
+          }
+        }
+        const ex = Math.round(xOf(nearestIdx)) + 0.5;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 209, 102, 0.42)';
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ex, priceT);
+        ctx.lineTo(ex, priceB);
+        ctx.stroke();
+        ctx.restore();
+
+        const patchVer = String(ev?.title_en || ev?.title || '').match(/\b\d+\.\d+(?:\.\d+)?[a-z]?\b/i)?.[0];
+        const rawTitle = state.lang === 'ru'
+          ? (patchVer ? `${t('currencySignalsPatchUpdate')} ${patchVer}` : (ev?.title_ru || t('currencySignalsGggNews')))
+          : (ev?.title_en || ev?.title || t('currencySignalsGggNews'));
+        const shortTitle = `${String(rawTitle).slice(0, 22)}${String(rawTitle).length > 22 ? '…' : ''} ↗`;
+        ctx.font = '600 10px system-ui, sans-serif';
+        const tw = ctx.measureText(shortTitle).width + 12;
+        const bx = Math.max(plotL + 4, Math.min(plotR - tw - 4, ex - tw / 2));
+        const by = priceT + 2;
+        const bh = 17;
+        canvasRoundRectPath(ctx, bx, by, tw, bh, 4);
+        ctx.fillStyle = 'rgba(255, 209, 102, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 209, 102, 0.52)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = warnCol;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(shortTitle, bx + tw / 2, by + bh / 2 + 0.5);
+        localState.eventHotspots.push({ x: bx, y: by, w: tw, h: bh, url });
+      });
+    }
+
     // Live current price dashed guide + right Y-axis highlight pill
     const lastBar = visible[n - 1];
     const ly = Math.round(yOf(lastBar.c)) + 0.5;
@@ -6562,8 +6558,22 @@ function renderSparkline(values, options = {}) {
     return Math.max(0, Math.min(geom.n - 1, raw));
   };
 
+  const hitEventHotspot = (clientX, clientY) => {
+    const spots = localState.eventHotspots || [];
+    if (!spots.length) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    return spots.find(spot => x >= spot.x && x <= spot.x + spot.w && y >= spot.y && y <= spot.y + spot.h) || null;
+  };
+
   const onPointerDown = event => {
     if (event.button !== 0 || !localState.geom) return;
+    const spot = hitEventHotspot(event.clientX, event.clientY);
+    if (spot?.url) {
+      window.open(spot.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const idx = idxFromClientX(event.clientX);
     localState.dragging = true;
     localState.dragStartIdx = idx;
@@ -6575,6 +6585,8 @@ function renderSparkline(values, options = {}) {
 
   const onPointerMove = event => {
     if (!localState.geom) return;
+    const spot = !localState.dragging ? hitEventHotspot(event.clientX, event.clientY) : null;
+    canvas.style.cursor = spot ? 'pointer' : 'crosshair';
     const idx = idxFromClientX(event.clientX);
     localState.hoverIdx = idx;
     if (localState.dragging) {
@@ -7508,7 +7520,7 @@ function switchMainView(view) {
     renderLotSubtabs();
     if (state.lotSubtab === 'bases') {
       renderBaseMarket();
-      if (!state.baseMarket && !state.isLoadingBaseMarket) {
+      if (byId('live-league')?.value && !state.baseMarket && !state.isLoadingBaseMarket) {
         refreshBaseMarket(false);
       }
     } else {
@@ -8819,7 +8831,7 @@ async function refreshRates(options = {}) {
   }
 }
 
-async function initLiveTrade() {
+async function initLiveTrade(staticFallback = {}) {
   const leagueSelect = byId('live-league');
   if (!leagueSelect) return;
   try {
@@ -8834,6 +8846,9 @@ async function initLiveTrade() {
       localStorage.setItem('poe2-lang', state.lang);
       applyLanguage();
     });
+    document.querySelectorAll('[data-main-tab]').forEach(button => {
+      button.addEventListener('click', () => switchMainView(button.dataset.mainTab));
+    });
     const [leaguesResult, staticResult] = await Promise.all([
       fetchJsonWithTimeout('/api/trade/leagues', LEAGUES_REFERENCE_TIMEOUT_MS).catch(error => ({ error })),
       fetchJsonWithTimeout('/api/trade/static', STATIC_REFERENCE_TIMEOUT_MS).catch(error => ({ error })),
@@ -8846,8 +8861,9 @@ async function initLiveTrade() {
     const staticLoadFailed = Boolean(staticResult.error) || !staticResponse?.ok || staticData.error;
     state.leagues = leaguesLoadFailed ? fallbackTradeLeagues() : (leaguesData.leagues || []);
     if (!state.leagues.length) state.leagues = fallbackTradeLeagues();
-    state.categories = staticLoadFailed ? fallbackStaticCategories() : (staticData.categories || {});
-    state.categoryMeta = staticLoadFailed ? fallbackStaticCategoryMeta(state.categories) : (staticData.category_meta || []);
+    const catalog = staticLoadFailed ? staticFallback : staticData;
+    state.categories = catalog.categories || {};
+    state.categoryMeta = catalog.category_meta || [];
     if (!state.categories[state.selectedCategory]) state.selectedCategory = state.categoryMeta[0]?.id || 'Currency';
 
     fillSelect(leagueSelect, state.leagues.map(league => ({ id: league.id, text: league.text })), state.leagues[0]?.id);
@@ -9062,9 +9078,6 @@ async function initLiveTrade() {
     bindCmdkEvents();
     document.querySelectorAll('[data-advice-tab]').forEach(button => {
       button.addEventListener('click', () => switchAdviceTab(button.dataset.adviceTab));
-    });
-    document.querySelectorAll('[data-main-tab]').forEach(button => {
-      button.addEventListener('click', () => switchMainView(button.dataset.mainTab));
     });
     byId('chain-max-steps')?.addEventListener('change', () => {
       renderOperationSignals();
