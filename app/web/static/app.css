@@ -3249,3 +3249,54 @@ section[id],[id$="-panel"]{scroll-margin-top:84px}
 .advice-chart-label{color:var(--c-tx);display:flex;font-size:.76rem;font-variant-numeric:tabular-nums;font-weight:600;gap:8px;justify-content:space-between;margin-top:6px}
 .advice-chart-basis{color:var(--c-mu);font-size:.72rem;margin-top:2px;text-align:right}
 @media (max-width:980px){.advice-card-layout,.advice-card-layout.compact{grid-template-columns:1fr}.mini-chart-canvas-wrap{height:156px}}
+/* ===== Навбар без обрезания + полировка вкладки «Предметы / Лоты продавца» v0.7.1 ===== */
+.live-navbar-actions{flex:1 1 auto;gap:10px;justify-content:flex-end;min-width:0}
+.navbar-league-field{min-width:190px}
+.navbar-league-field select{max-width:190px;min-width:130px}
+.nav-view-tab{min-width:auto;padding:7px 11px}
+/* Верхние карточки основ продавца */
+.seller-base-summary{background:linear-gradient(180deg,rgba(23,34,43,.85) 0%,rgba(13,22,29,.92) 100%);border:1px solid var(--c-ln2);border-radius:10px;margin-bottom:14px;padding:14px 16px}
+.seller-base-summary-head{align-items:baseline;display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;margin-bottom:10px}
+.seller-base-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(195px,1fr))}
+.seller-base-card{background:rgba(11,19,25,.75);border:1px solid var(--c-ln);border-radius:8px;display:grid;gap:4px;padding:10px 12px;text-align:left;transition:border-color .15s,background-color .15s,transform .15s}
+.seller-base-card:hover{background:rgba(0,209,154,.07);border-color:var(--c-ac);transform:translateY(-1px)}
+.seller-base-card strong{color:var(--c-ac);font-size:.96rem;font-variant-numeric:tabular-nums}
+/* Панель «Параметры сравнения» */
+.lot-stat-profile{background:linear-gradient(180deg,rgba(23,34,43,.9) 0%,rgba(12,21,28,.96) 100%);border:1px solid var(--c-ln2);border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.28);margin-bottom:16px;padding:16px 18px}
+.lot-stat-profile-head{align-items:flex-start;border-bottom:1px solid var(--c-ln);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;margin-bottom:12px;padding-bottom:12px}
+.lot-stat-profile-head>div:first-child{display:grid;gap:3px;min-width:0}
+.lot-stat-profile-head>div:first-child>span{color:var(--c-ac);font-size:.74rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.lot-stat-profile-head>div:first-child>strong{color:var(--c-tx);font-size:1.05rem;line-height:1.25}
+.lot-stat-profile-head>div:first-child>small{color:var(--c-mu);font-size:.8rem}
+.lot-profile-price-strip{display:flex;flex-wrap:wrap;gap:6px}
+.lot-profile-price-strip span{background:var(--c-in);border:1px solid var(--c-ln2);border-radius:8px;font-size:.78rem;padding:5px 10px}
+.lot-profile-price-strip strong{color:var(--c-tx);font-variant-numeric:tabular-nums}
+.lot-stat-row{align-items:center;background:rgba(11,19,25,.55);border:1px solid var(--c-ln);border-radius:8px;display:flex;flex-wrap:wrap;gap:10px 14px;justify-content:space-between;margin-bottom:7px;padding:9px 12px;transition:border-color .15s}
+.lot-stat-row:hover{border-color:var(--c-ln2)}
+.lot-stat-row.base-row{background:rgba(0,209,154,.07);border-color:rgba(0,209,154,.28)}
+.lot-stat-main{display:grid;flex:1 1 280px;gap:2px;min-width:0}
+.lot-stat-main>span,.lot-stat-main>strong{color:var(--c-tx);font-size:.86rem;font-weight:600;line-height:1.3}
+.lot-stat-main>small{color:var(--c-mu);font-size:.76rem;font-variant-numeric:tabular-nums}
+.lot-stat-actions{align-items:center;display:flex;flex-wrap:wrap;gap:6px}
+.lot-stat-check{align-items:center;background:var(--c-s1);border:1px solid var(--c-ln2);border-radius:6px;color:var(--c-mu);cursor:pointer;display:inline-flex;font-size:.76rem;font-weight:600;gap:5px;padding:4px 8px}
+.lot-stat-range{display:inline-flex;gap:5px}
+.lot-stat-range input{font-size:.78rem;padding:4px 6px;width:64px}
+/* Карточки лотов продавца */
+.lot-card{background:linear-gradient(180deg,rgba(23,34,43,.84) 0%,rgba(14,23,30,.92) 100%);border:1px solid var(--c-ln2);border-left-width:3px;border-radius:10px;padding:13px 15px;transition:border-color .16s,background-color .16s,box-shadow .16s}
+.lot-card:hover{background:linear-gradient(180deg,rgba(29,42,52,.9) 0%,rgba(17,28,36,.96) 100%);border-color:rgba(0,209,154,.42)}
+.lot-card.active{background:linear-gradient(180deg,rgba(0,209,154,.14) 0%,rgba(16,28,35,.96) 100%);border-color:rgba(0,209,154,.55);box-shadow:0 0 0 1px rgba(0,209,154,.28)}
+.lot-icon-frame{align-items:center;background:var(--c-in);border:1px solid var(--c-ln2);border-radius:8px;display:inline-flex;flex:0 0 42px;height:42px;justify-content:center;padding:3px;width:42px}
+.lot-icon-frame img{height:100%;object-fit:contain;width:100%}
+.lot-card.rarity-rare .lot-icon-frame{border-color:rgba(255,209,102,.5)}
+.lot-card.rarity-unique .lot-icon-frame{border-color:rgba(249,115,22,.6)}
+.lot-card.rarity-magic .lot-icon-frame{border-color:rgba(96,165,250,.55)}
+.lot-title-copy strong{color:var(--c-tx);font-size:.94rem;line-height:1.25}
+.lot-title-copy small{color:var(--c-mu);font-size:.78rem}
+.lot-mod-pills{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0 4px}
+.lot-mod-pill{background:rgba(11,19,25,.78);border:1px solid var(--c-ln);border-radius:6px;color:#cde0ec;font-size:.76rem;line-height:1.25;padding:3px 8px}
+.lot-card-meta-row{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:4px}
+.lot-card-stash-line{margin-top:5px;opacity:.85}
+.lot-metric-col,.lot-verdict-col{display:grid;align-content:start;gap:3px}
+.lot-verdict-col{justify-items:end;text-align:right}
+.lot-focus-button{background:var(--c-s2);border:1px solid var(--c-ln2);border-radius:6px;color:var(--c-tx);font-size:.78rem;font-weight:600;margin-top:4px;padding:5px 11px}
+.lot-focus-button:hover{background:var(--c-ac2);border-color:var(--c-ac2);color:#06110e}

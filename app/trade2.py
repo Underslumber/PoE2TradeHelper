@@ -4115,19 +4115,91 @@ def _profile_requires_base(profile: dict[str, Any] | None) -> bool:
     return (profile or {}).get("base_mode") != "ignored"
 
 
+def _extract_mod_text(raw_mod: Any) -> str:
+    if isinstance(raw_mod, dict):
+        return _clean_trade_text(
+            raw_mod.get("description")
+            or raw_mod.get("text")
+            or raw_mod.get("name")
+            or ""
+        )
+    return _clean_trade_text(raw_mod)
+
+
+def _extract_mod_lines(raw_mods: Any) -> list[str]:
+    if not isinstance(raw_mods, list):
+        return []
+    return [text for text in (_extract_mod_text(mod) for mod in raw_mods) if text]
+
+
+def _normalize_trade_stat_hash(value: Any) -> str:
+    stat_id = str(value or "").strip()
+    if stat_id.startswith("stat."):
+        return stat_id[5:]
+    return stat_id
+
+
+def _first_number_in_text(text: str) -> float | None:
+    match = re.search(r"[+-]?\d+(?:[.,]\d+)?", text or "")
+    if not match:
+        return None
+    return _to_float(match.group(0).replace(",", "."))
+
+
 def _item_stat_mods(item: dict[str, Any]) -> list[dict[str, Any]]:
     extended = item.get("extended") or {}
     extended_mods = extended.get("mods") or {}
     extended_hashes = extended.get("hashes") or {}
-    lines_by_kind = {
+    raw_by_kind = {
         "implicit": item.get("implicitMods") or [],
         "explicit": item.get("explicitMods") or [],
+        "fractured": item.get("fracturedMods") or [],
         "rune": item.get("runeMods") or [],
         "desecrated": item.get("desecratedMods") or [],
     }
+    lines_by_kind = {kind: _extract_mod_lines(raw_list) for kind, raw_list in raw_by_kind.items()}
 
     result: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+
+    # 1. Newer PoE2 trade2 format: *Mods entries are structured dicts with description/hash/mods.
+    for kind, raw_list in raw_by_kind.items():
+        if not isinstance(raw_list, list):
+            continue
+        for raw_entry in raw_list:
+            if not isinstance(raw_entry, dict):
+                continue
+            stat_id = _normalize_trade_stat_hash(raw_entry.get("hash"))
+            domain = str(raw_entry.get("domain") or kind).strip().lower() or kind
+            if not stat_id or (domain, stat_id) in seen:
+                continue
+            seen.add((domain, stat_id))
+            text = _extract_mod_text(raw_entry)
+            sub_mods = [m for m in (raw_entry.get("mods") or []) if isinstance(m, dict)]
+            first_sub = sub_mods[0] if sub_mods else {}
+            magnitudes = [m for m in (first_sub.get("magnitudes") or []) if isinstance(m, dict)]
+            first_mag = magnitudes[0] if magnitudes else {}
+            min_val = _to_float(first_mag.get("min"))
+            max_val = _to_float(first_mag.get("max"))
+            if min_val is None and max_val is None:
+                parsed_num = _first_number_in_text(text)
+                if parsed_num is not None:
+                    min_val = parsed_num
+                    max_val = parsed_num
+            result.append(
+                {
+                    "id": stat_id,
+                    "type": domain,
+                    "text": text,
+                    "name": _clean_trade_text(first_sub.get("name") or ""),
+                    "tier": first_sub.get("tier"),
+                    "level": first_sub.get("level"),
+                    "min": min_val,
+                    "max": max_val,
+                }
+            )
+
+    # 2. Legacy PoE2/PoE1 format: extended.mods paired with visible string lines.
     for kind, raw_mods in extended_mods.items():
         if not isinstance(raw_mods, list):
             continue
@@ -4137,7 +4209,7 @@ def _item_stat_mods(item: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             line = visible_lines[index] if index < len(visible_lines) else ""
             for magnitude in raw_mod.get("magnitudes") or []:
-                stat_id = magnitude.get("hash") if isinstance(magnitude, dict) else None
+                stat_id = _normalize_trade_stat_hash(magnitude.get("hash") if isinstance(magnitude, dict) else None)
                 if not stat_id or (kind, stat_id) in seen:
                     continue
                 seen.add((kind, stat_id))
@@ -4146,7 +4218,7 @@ def _item_stat_mods(item: dict[str, Any]) -> list[dict[str, Any]]:
                         "id": stat_id,
                         "type": kind,
                         "text": line,
-                        "name": raw_mod.get("name") or "",
+                        "name": _clean_trade_text(raw_mod.get("name") or ""),
                         "tier": raw_mod.get("tier"),
                         "level": raw_mod.get("level"),
                         "min": _to_float(magnitude.get("min")),
@@ -4154,22 +4226,32 @@ def _item_stat_mods(item: dict[str, Any]) -> list[dict[str, Any]]:
                     }
                 )
 
+    # 3. Fallback via extended.hashes, resolving visible text via index if present.
     for kind, hash_entries in extended_hashes.items():
         if not isinstance(hash_entries, list):
             continue
+        visible_lines = lines_by_kind.get(kind) or []
         for entry in hash_entries:
-            stat_id = entry[0] if isinstance(entry, list) and entry else None
+            stat_id = _normalize_trade_stat_hash(entry[0] if isinstance(entry, list) and entry else None)
             if not stat_id or (kind, stat_id) in seen:
                 continue
             seen.add((kind, stat_id))
+            line = ""
+            if isinstance(entry, list) and len(entry) > 1 and isinstance(entry[1], list) and entry[1]:
+                first_idx = _to_int(entry[1][0])
+                if first_idx is not None and 0 <= first_idx < len(visible_lines):
+                    line = visible_lines[first_idx]
+            parsed_num = _first_number_in_text(line) if line else None
             result.append(
                 {
                     "id": stat_id,
                     "type": kind,
-                    "text": "",
+                    "text": line,
                     "name": "",
                     "tier": None,
                     "level": None,
+                    "min": parsed_num,
+                    "max": parsed_num,
                 }
             )
     return result
@@ -4274,11 +4356,11 @@ def _to_int(value: Any) -> int | None:
 
 
 def _item_display_name(item: dict[str, Any]) -> str:
-    name = (item.get("name") or "").strip()
-    type_line = (item.get("typeLine") or "").strip()
+    name = _clean_trade_text(item.get("name") or "")
+    type_line = _clean_trade_text(item.get("typeLine") or "")
     if name and type_line:
         return f"{name} {type_line}"
-    return name or type_line or item.get("baseType") or "-"
+    return name or type_line or _clean_trade_text(item.get("baseType") or "") or "-"
 
 
 def _listing_text_blob(lot: dict[str, Any]) -> str:
@@ -4290,15 +4372,43 @@ def _listing_text_blob(lot: dict[str, Any]) -> str:
             lot.get("type_line"),
             lot.get("base_type"),
             lot.get("rarity"),
-            " ".join(lot.get("explicit_mods") or []),
+            " ".join(_extract_mod_lines(lot.get("explicit_mods"))),
         ]
         if part
     ).lower()
 
 
 def _clean_trade_text(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("description") or value.get("text") or value.get("name") or ""
     text = str(value or "")
-    return re.sub(r"\[[^\]|]*\|([^\]]+)\]", r"\1", text).strip()
+    if not text:
+        return ""
+    tags: set[str] = set()
+
+    def _collect_tag(match: re.Match[str]) -> str:
+        tags.add(match.group(1).upper())
+        return ""
+
+    text = re.sub(r"<<set:([A-Za-z0-9_]+)>>", _collect_tag, text)
+
+    def _resolve_branch(match: re.Match[str]) -> str:
+        branches: list[tuple[str, str]] = [(match.group(1).upper(), match.group(2))]
+        for elif_match in re.finditer(r"<elif:([A-Za-z0-9_]+)>\{([^}]*)\}", match.group(3) or ""):
+            branches.append((elif_match.group(1).upper(), elif_match.group(2)))
+        for tag, branch_text in branches:
+            if tag in tags:
+                return branch_text
+        return branches[0][1] if branches else ""
+
+    text = re.sub(
+        r"<if:([A-Za-z0-9_]+)>\{([^}]*)\}((?:<elif:[A-Za-z0-9_]+>\{[^}]*\})*)",
+        _resolve_branch,
+        text,
+    )
+    text = re.sub(r"\[[^\]|]*\|([^\]]+)\]", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _normalize_affix_text(value: Any) -> str:
@@ -4627,19 +4737,19 @@ def _normalize_item_listing(entry: dict[str, Any]) -> dict[str, Any] | None:
         "price_type": price_type,
         "stack_size": _to_int(item.get("stackSize")) or 1,
         "display_name": _item_display_name(item),
-        "name": item.get("name") or "",
-        "type_line": item.get("typeLine") or "",
-        "base_type": item.get("baseType") or item.get("typeLine") or "",
+        "name": _clean_trade_text(item.get("name") or ""),
+        "type_line": _clean_trade_text(item.get("typeLine") or ""),
+        "base_type": _clean_trade_text(item.get("baseType") or item.get("typeLine") or ""),
         "rarity": item.get("rarity") or "",
         "item_level": item.get("ilvl"),
         "identified": item.get("identified"),
         "corrupted": bool(item.get("corrupted")),
         "icon": item.get("icon") or "",
         "note": item.get("note") or "",
-        "implicit_mods": item.get("implicitMods") or [],
-        "explicit_mods": item.get("explicitMods") or [],
-        "rune_mods": item.get("runeMods") or [],
-        "desecrated_mods": item.get("desecratedMods") or [],
+        "implicit_mods": _extract_mod_lines(item.get("implicitMods")),
+        "explicit_mods": _extract_mod_lines(item.get("explicitMods")),
+        "rune_mods": _extract_mod_lines(item.get("runeMods")),
+        "desecrated_mods": _extract_mod_lines(item.get("desecratedMods")),
         "stat_mods": _item_stat_mods(item),
     }
 

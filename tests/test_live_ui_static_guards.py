@@ -345,3 +345,67 @@ def test_mini_charts_use_hidpi_canvas_without_svg_distortion() -> None:
     assert "data-mini-item-id=" in app_js
     assert ".mini-chart-canvas-wrap" in app_css
     assert ".mini-chart-canvas" in app_css
+
+
+
+def test_poe2_ru_grammar_and_structured_explicit_mods_are_resolved() -> None:
+    from app.trade2 import _clean_trade_text, _item_stat_mods, _normalize_item_listing
+
+    raw_name = (
+        "<<set:MS>><<set:M>><<set:S>>"
+        "<if:MS>{Вихревой}<elif:FS>{Вихревая}<elif:NS>{Вихревое}"
+        "<elif:MP>{Вихревые}<elif:FP>{Вихревые}<elif:NP>{Вихревые} виток"
+    )
+    assert _clean_trade_text(raw_name) == "Вихревой виток"
+    assert _clean_trade_text("+9% к сопротивлению [Resistances|молнии]") == "+9% к сопротивлению молнии"
+
+    raw_entry = {
+        "id": "lot-1",
+        "listing": {
+            "account": {"name": "Seller#1234", "online": True},
+            "indexed": "2026-12-01T12:00:00Z",
+            "stash": {"name": "~price 1 mirror"},
+            "price": {"type": "~price", "amount": 1, "currency": "mirror"},
+        },
+        "item": {
+            "name": raw_name,
+            "typeLine": "Кольцо с аметистом",
+            "baseType": "Кольцо с аметистом",
+            "rarity": "Rare",
+            "ilvl": 80,
+            "explicitMods": [
+                {
+                    "description": "+12 к максимуму здоровья",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_3299347043",
+                    "mods": [{"name": "<if:MS>{Крепкий}<elif:FS>{Крепкая}", "tier": "P9", "magnitudes": [{"min": "10", "max": "19"}]}],
+                },
+                {
+                    "description": "+9% к сопротивлению [Resistances|молнии]",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_1671376347",
+                    "mods": [{"name": "облака", "tier": "S8", "magnitudes": [{"min": "6", "max": "11"}]}],
+                },
+            ],
+            "extended": {
+                "hashes": {
+                    "explicit": [["explicit.stat_3299347043", [0]], ["explicit.stat_1671376347", [1]]],
+                }
+            },
+        },
+    }
+
+    stat_mods = _item_stat_mods(raw_entry["item"])
+    assert len(stat_mods) == 2
+    assert stat_mods[0]["id"] == "explicit.stat_3299347043"
+    assert stat_mods[0]["text"] == "+12 к максимуму здоровья"
+    assert stat_mods[0]["tier"] == "P9"
+    assert stat_mods[0]["min"] == 10.0
+    assert stat_mods[0]["max"] == 19.0
+    assert stat_mods[1]["text"] == "+9% к сопротивлению молнии"
+
+    lot = _normalize_item_listing(raw_entry)
+    assert lot is not None
+    assert lot["display_name"] == "Вихревой виток Кольцо с аметистом"
+    assert lot["explicit_mods"] == ["+12 к максимуму здоровья", "+9% к сопротивлению молнии"]
+    assert all(isinstance(mod, str) for mod in lot["explicit_mods"])

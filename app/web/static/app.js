@@ -534,7 +534,33 @@ function loadingMarkup(message, mode = 'block') {
 }
 
 function cleanPoeText(value) {
-  return String(value ?? '').replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1');
+  if (value && typeof value === 'object') {
+    value = value.description || value.text || value.name || '';
+  }
+  let text = String(value ?? '');
+  if (!text) return '';
+  const tags = new Set();
+  text = text.replace(/<<set:([A-Z0-9_]+)>>/gi, (_, tag) => {
+    tags.add(String(tag || '').toUpperCase());
+    return '';
+  });
+  text = text.replace(
+    /<if:([A-Z0-9_]+)>\{([^}]*)\}((?:<elif:[A-Z0-9_]+>\{[^}]*\})*)/gi,
+    (_, firstTag, firstText, rest) => {
+      const branches = [[String(firstTag).toUpperCase(), firstText]];
+      const re = /<elif:([A-Z0-9_]+)>\{([^}]*)\}/gi;
+      let match = re.exec(rest || '');
+      while (match) {
+        branches.push([String(match[1]).toUpperCase(), match[2]]);
+        match = re.exec(rest || '');
+      }
+      const picked = branches.find(([tag]) => tags.has(tag)) || branches[0];
+      return picked ? picked[1] : '';
+    },
+  );
+  text = text.replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1');
+  text = text.replace(/\[([^\]]+)\]/g, '$1');
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 function rarityLabel(rarity) {
@@ -4668,13 +4694,36 @@ function renderSellerLotProfilePanel() {
       </div>
       ${statMods.length ? statMods.map(mod => {
         const statId = String(mod.id);
-        const label = cleanPoeText(mod.text || mod.name || statId);
+        let resolvedMod = mod;
+        if (!mod.text) {
+          const rawPool = [
+            ...(lot.explicit_mods || []),
+            ...(lot.implicit_mods || []),
+            ...(lot.rune_mods || []),
+            ...(lot.desecrated_mods || []),
+          ];
+          const matchedRaw = rawPool.find(item => item && typeof item === 'object' && (item.hash === statId || item.hash === `stat.${statId}`));
+          if (matchedRaw) {
+            const firstSub = Array.isArray(matchedRaw.mods) && matchedRaw.mods[0] && typeof matchedRaw.mods[0] === 'object' ? matchedRaw.mods[0] : {};
+            const firstMag = Array.isArray(firstSub.magnitudes) && firstSub.magnitudes[0] && typeof firstSub.magnitudes[0] === 'object' ? firstSub.magnitudes[0] : {};
+            resolvedMod = {
+              ...mod,
+              text: matchedRaw.description || matchedRaw.text || '',
+              name: firstSub.name || mod.name || '',
+              tier: firstSub.tier ?? mod.tier,
+              level: firstSub.level ?? mod.level,
+              min: firstMag.min !== undefined ? Number(firstMag.min) : mod.min,
+              max: firstMag.max !== undefined ? Number(firstMag.max) : mod.max,
+            };
+          }
+        }
+        const label = cleanPoeText(resolvedMod.text || resolvedMod.name || statId);
         const range = profile.ranges[statId] || {};
         return `
           <div class="lot-stat-row">
             <div class="lot-stat-main">
               <span>${escapeHtml(label)}</span>
-              <small>${escapeHtml(statModTierText(mod))} · ${t('affixValue')}: ${escapeHtml(statModValueText(mod))}</small>
+              <small>${escapeHtml(statModTierText(resolvedMod))} · ${t('affixValue')}: ${escapeHtml(statModValueText(resolvedMod))}</small>
             </div>
             <div class="lot-stat-actions">
               <label class="lot-stat-check">
@@ -4914,36 +4963,44 @@ function renderSellerLotCard(lot) {
   const market = lot.market || {};
   const verdict = lot.verdict || { kind: 'unknown' };
   const target = lot.target || selectedTarget();
-  const mods = (lot.explicit_mods || []).slice(0, 2).map(cleanPoeText).map(escapeHtml).join(' · ');
+  const explicitLines = (lot.explicit_mods || []).map(cleanPoeText).filter(Boolean);
+  const implicitLines = (lot.implicit_mods || []).map(cleanPoeText).filter(Boolean);
+  const previewMods = [...implicitLines.slice(0, 1), ...explicitLines.slice(0, 3)].slice(0, 3);
+  const modsMarkup = previewMods.length
+    ? `<div class="lot-mod-pills">${previewMods.map(text => `<span class="lot-mod-pill">${escapeHtml(text)}</span>`).join('')}</div>`
+    : '';
   const delta = verdict.delta_pct === null || verdict.delta_pct === undefined ? '' : ` (${formatChange(verdict.delta_pct)})`;
   const lotName = cleanPoeText(lot.display_name);
   const lotBase = cleanPoeText(lot.base_type);
+  const rarityKey = String(lot.rarity || '').toLowerCase();
   const manualProfile = market.comparison?.manual_profile ? ` · ${t('manualProfile')}` : '';
   const active = lot.id && lot.id === state.focusedSellerLotId;
   const listedAge = listingAgeText(lot);
   return `
-    <article class="lot-card ${escapeHtml(verdict.kind || 'unknown')} ${active ? 'active' : ''}" data-lot-focus data-lot-id="${escapeHtml(lot.id || '')}" tabindex="0">
+    <article class="lot-card rarity-${escapeHtml(rarityKey || 'normal')} ${escapeHtml(verdict.kind || 'unknown')} ${active ? 'active' : ''}" data-lot-focus data-lot-id="${escapeHtml(lot.id || '')}" tabindex="0">
       <div class="lot-card-grid">
-        <div>
+        <div class="lot-card-main-col">
           <div class="lot-title">
-            ${lot.icon ? `<img src="${escapeHtml(lot.icon)}" alt="">` : '<span class="category-placeholder"></span>'}
-            <div>
+            ${lot.icon ? `<span class="lot-icon-frame"><img src="${escapeHtml(lot.icon)}" alt=""></span>` : '<span class="category-placeholder"></span>'}
+            <div class="lot-title-copy">
               <strong>${escapeHtml(lotName)}</strong>
               <small>${escapeHtml([rarityLabel(lot.rarity), lotBase, lot.item_level ? `ilvl ${lot.item_level}` : ''].filter(Boolean).join(' / '))}</small>
             </div>
           </div>
-          ${mods ? `<div class="lot-card-note">${mods}</div>` : ''}
-          ${renderSellerLotStatProfile(lot)}
-          ${renderSellerLotPropertySummary(lot)}
-          <div class="lot-card-note">${t('stashSection')}: ${escapeHtml(lot.stash || '-')} · ${t('listed')}: ${formatDateTime(lot.indexed)}${listedAge ? ` (${escapeHtml(listedAge)})` : ''}</div>
+          ${modsMarkup}
+          <div class="lot-card-meta-row">
+            ${renderSellerLotStatProfile(lot)}
+            ${renderSellerLotPropertySummary(lot)}
+          </div>
+          <div class="lot-card-note lot-card-stash-line">${t('stashSection')}: ${escapeHtml(lot.stash || '-')} · ${t('listed')}: ${formatDateTime(lot.indexed)}${listedAge ? ` (${escapeHtml(listedAge)})` : ''}</div>
         </div>
-        <div>
+        <div class="lot-metric-col">
           <span class="lot-card-label">${t('sellerPrice')}</span>
           <strong class="lot-card-value">${lotNativePrice(lot)}</strong>
           <span class="lot-card-note">${lotTargetPrice(lot.price_target, target)}</span>
           ${sellerUnitNote(lot, market, target)}
         </div>
-        <div>
+        <div class="lot-metric-col">
           <span class="lot-card-label">${t('currentMarketPrice')}</span>
           ${market.pending ? loadingMarkup(t('marketEvaluating'), 'inline') : `
             <strong class="lot-card-value">${lotTargetPrice(market.current, target)}</strong>
@@ -4951,12 +5008,12 @@ function renderSellerLotCard(lot) {
             <span class="lot-card-note">${t('confidence')}: ${confidenceLabel(market.confidence)} · ${comparisonLabel(market.comparison?.mode)}${manualProfile}</span>
           `}
         </div>
-        <div>
+        <div class="lot-metric-col">
           <span class="lot-card-label">${t('marketRange')}</span>
           <strong class="lot-card-value">${lotTargetPrice(market.min, target)} - ${lotTargetPrice(market.p75, target)}</strong>
           <span class="lot-card-note">${market.source === 'poe.ninja' ? t('poeNinjaAggregateBasis') : t('similarBasis')}</span>
         </div>
-        <div>
+        <div class="lot-verdict-col">
           <span class="advice-badge">${verdictLabel(verdict.kind)}</span>
           <strong class="lot-card-value">${delta || '-'}</strong>
           <button class="lot-focus-button" type="button" data-lot-focus data-lot-id="${escapeHtml(lot.id || '')}">${t('openLotDetails')}</button>
