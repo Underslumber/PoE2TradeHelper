@@ -1749,7 +1749,7 @@ async def api_account_funpay_rub(
     league: str = Query(...),
     target: str = Query("divine"),
     refresh: bool = Query(False),
-    history_days: int = Query(7, ge=1, le=30),
+    history_days: int = Query(30, ge=0, le=365),
     db: Session = Depends(get_db),
 ):
     user = require_fiat_rub_access(request, db)

@@ -64,6 +64,18 @@ MARKET_HISTORY_INDEXES = [
 ]
 
 
+FUNPAY_RUB_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_funpay_rub_offers_snap_item "
+    "ON funpay_rub_offers (snapshot_id, trade_item_id)",
+    "CREATE INDEX IF NOT EXISTS ix_funpay_rub_agg_scope_ts "
+    "ON funpay_rub_aggregates (methodology_version, league_key, currency_key, created_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_funpay_rub_agg_item_ts "
+    "ON funpay_rub_aggregates (methodology_version, currency_key, created_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_funpay_rub_agg_ver_snap "
+    "ON funpay_rub_aggregates (methodology_version, snapshot_id, offers)",
+]
+
+
 def _table_columns(table: str) -> set[str]:
     with engine.connect() as conn:
         rows = conn.exec_driver_sql(f"PRAGMA table_info({table})").mappings().all()
@@ -115,6 +127,14 @@ def _migrate_market_history_table() -> None:
         conn.exec_driver_sql("UPDATE market_history SET granularity = 'raw' WHERE granularity IS NULL OR granularity = ''")
         conn.exec_driver_sql("UPDATE market_history SET samples = 1 WHERE samples IS NULL OR samples < 1")
         for statement in MARKET_HISTORY_INDEXES:
+            conn.exec_driver_sql(statement)
+
+
+def _migrate_funpay_rub_tables() -> None:
+    if not _table_columns("funpay_rub_offers") or not _table_columns("funpay_rub_aggregates"):
+        return
+    with engine.begin() as conn:
+        for statement in FUNPAY_RUB_INDEXES:
             conn.exec_driver_sql(statement)
 
 
@@ -174,6 +194,7 @@ def migrate() -> None:
     _migrate_users_table()
     _migrate_trade_journal_table()
     _migrate_market_history_table()
+    _migrate_funpay_rub_tables()
     from app.db.migrate_jsonl_to_sqlite import migrate_history
 
     migrate_history(verbose=False)

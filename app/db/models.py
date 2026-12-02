@@ -227,6 +227,64 @@ class FunpayRubOffer(Base):
     raw_json = Column(Text)
 
 
+class FunpayRubAggregate(Base):
+    __tablename__ = "funpay_rub_aggregates"
+    __table_args__ = (
+        Index(
+            "ix_funpay_rub_agg_scope_ts",
+            "methodology_version",
+            "league_key",
+            "currency_key",
+            "created_ts",
+        ),
+        Index(
+            "ix_funpay_rub_agg_item_ts",
+            "methodology_version",
+            "currency_key",
+            "created_ts",
+        ),
+        Index(
+            "ix_funpay_rub_agg_ver_snap",
+            "methodology_version",
+            "snapshot_id",
+            "offers",
+        ),
+    )
+
+    snapshot_id = Column(String, ForeignKey("funpay_rub_snapshots.id"), primary_key=True)
+    league = Column(String, primary_key=True)
+    currency_key = Column(String, primary_key=True)
+    methodology_version = Column(String, primary_key=True, default="v2")
+
+    league_key = Column(String, nullable=False, index=True)
+    league_id = Column(String)
+    side_id = Column(String, nullable=False)
+    trade_item_id = Column(String, index=True)
+    currency_name = Column(String, nullable=False)
+    created_ts = Column(Float, nullable=False, index=True)
+    created_at = Column(String, nullable=False)
+
+    market_price = Column(Float, nullable=False)
+    online_reference_price = Column(Float)
+    best = Column(Float, nullable=False)
+    p10 = Column(Float)
+    median = Column(Float)
+    trimmed_median = Column(Float)
+    low_market_ceiling = Column(Float)
+    low_market_offers = Column(Integer, nullable=False, default=0)
+    low_market_sellers = Column(Integer, nullable=False, default=0)
+    online_low_sellers = Column(Integer, nullable=False, default=0)
+    low_market_stock = Column(Float)
+    ignored_high_offers = Column(Integer, nullable=False, default=0)
+    ignored_high_stock = Column(Float)
+    offers = Column(Integer, nullable=False, default=0)
+    seller_count = Column(Integer, nullable=False, default=0)
+    online_sellers = Column(Integer, nullable=False, default=0)
+    listed_stock = Column(Float)
+    thin_market = Column(Integer, nullable=False, default=0)
+    price_basis = Column(String, nullable=False, default="low_market_capped")
+
+
 class CacheEntry(Base):
     __tablename__ = "cache_entries"
 

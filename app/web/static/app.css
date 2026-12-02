@@ -1683,6 +1683,126 @@ body {
   margin-bottom: 14px;
   padding-top: 14px;
 }
+.rub-market-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.rub-market-controls .form-select {
+  width: auto;
+  min-width: 120px;
+}
+.rub-league-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.rub-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background: rgba(17, 27, 35, 0.85);
+  border: 1px solid #263741;
+  color: #b7cad8;
+}
+.rub-meta-pill.ok {
+  border-color: rgba(66, 212, 155, 0.45);
+  color: #7ee8be;
+}
+.rub-meta-pill.warn {
+  border-color: rgba(255, 184, 107, 0.45);
+  color: #ffd099;
+}
+.rub-market-dynamics {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(180px, 1fr));
+  margin-bottom: 10px;
+}
+.rub-dynamics-card {
+  border-left: 3px solid #7bb7ff;
+}
+.rub-cross-note {
+  color: #a6c4db !important;
+  border-top: 1px dashed rgba(145, 167, 183, 0.25);
+  padding-top: 4px;
+  margin-top: 6px !important;
+}
+.rub-ingame-note {
+  color: #8fd3b6 !important;
+}
+.rub-market-weekdays {
+  background: rgba(7, 16, 22, 0.55);
+  border: 1px solid #263741;
+  border-radius: var(--rad, 8px);
+  margin-bottom: 10px;
+  padding: 10px;
+}
+.rub-weekday-strip-head {
+  margin-bottom: 8px;
+}
+.rub-weekday-strip-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(7, minmax(60px, 1fr));
+}
+.rub-weekday-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border: 1px solid rgba(38, 55, 65, 0.8);
+  border-radius: 6px;
+  background: rgba(17, 27, 35, 0.6);
+  text-align: center;
+}
+.rub-weekday-cell.weekend {
+  border-color: rgba(123, 183, 255, 0.35);
+}
+.rub-weekday-name {
+  font-size: 0.78rem;
+  color: #91a7b7;
+  font-weight: 600;
+}
+.rub-weekday-bar-track {
+  height: 36px;
+  width: 14px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(38, 55, 65, 0.35);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.rub-weekday-bar {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: #7bb7ff;
+}
+.rub-weekday-cell.up .rub-weekday-bar {
+  background: #42d49b;
+}
+.rub-weekday-cell.down .rub-weekday-bar {
+  background: #ff7b7b;
+}
+.rub-weekday-val {
+  font-size: 0.78rem;
+}
+.rub-weekday-cell.up .rub-weekday-val {
+  color: #42d49b;
+}
+.rub-weekday-cell.down .rub-weekday-val {
+  color: #ff9494;
+}
+.rub-weekday-cell small {
+  color: #91a7b7;
+  font-size: 0.72rem;
+}
 .rub-market-summary,
 .rub-market-analytics,
 .rub-market-calendar {
@@ -2850,6 +2970,7 @@ body {
   .currency-summary-grid,
   .rub-market-summary,
   .rub-market-card,
+  .rub-market-dynamics,
   .rub-market-analytics,
   .rub-market-calendar,
   .admin-summary,
@@ -2860,6 +2981,9 @@ body {
   .pin-market-layout,
   .trade-metric-grid {
     grid-template-columns: 1fr;
+  }
+  .rub-weekday-strip-grid {
+    grid-template-columns: repeat(4, minmax(60px, 1fr));
   }
   .hero-bar,
   .detail-header,

@@ -14,7 +14,13 @@ from app.codex_market_analyzer import run_codex_market_analysis
 from app.currency_cycles import load_currency_cycles
 from app.currency_analyzer import load_currency_trend_context
 from app.db.migrate import migrate
-from app.funpay_market import collect_funpay_rub_market_snapshot, run_funpay_rub_snapshot_loop
+from app.db.session import get_session
+from app.funpay_market import (
+    backfill_funpay_rub_aggregates,
+    collect_funpay_rub_market_snapshot,
+    compact_funpay_rub_offers,
+    run_funpay_rub_snapshot_loop,
+)
 from app.history_compaction import compact_market_history
 from app.item_parser import parse_item_text
 from app.market_snapshots import (
@@ -130,6 +136,14 @@ def main():
     funpay_rub_cmd.add_argument("--early-days", type=float, default=2.0)
     funpay_rub_cmd.add_argument("--league-start", help="ISO timestamp; uses early interval while inside the early window")
     funpay_rub_cmd.add_argument("--max-cycles", type=int)
+
+    funpay_backfill_cmd = sub.add_parser("funpay-rub-backfill")
+    funpay_backfill_cmd.add_argument("--batch-snapshots", type=int, default=50)
+    funpay_backfill_cmd.add_argument("--max-snapshots", type=int)
+
+    funpay_compact_cmd = sub.add_parser("funpay-rub-compact")
+    funpay_compact_cmd.add_argument("--retain-days", type=int, default=7)
+    funpay_compact_cmd.add_argument("--now-ts", type=float)
 
     compact_history_cmd = sub.add_parser("compact-history")
     compact_history_cmd.add_argument("--now-ts", type=float)
@@ -316,6 +330,24 @@ def main():
                     on_summary=print_summary,
                 )
             )
+    elif args.command == "funpay-rub-backfill":
+        with get_session() as db:
+            payload = backfill_funpay_rub_aggregates(
+                db,
+                batch_snapshots=args.batch_snapshots,
+                max_snapshots=args.max_snapshots,
+            )
+        json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\n")
+    elif args.command == "funpay-rub-compact":
+        with get_session() as db:
+            payload = compact_funpay_rub_offers(
+                db,
+                retain_days=args.retain_days,
+                now_ts=args.now_ts,
+            )
+        json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\n")
     elif args.command == "compact-history":
         payload = compact_market_history(now_ts=args.now_ts)
         json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)

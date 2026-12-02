@@ -209,6 +209,8 @@ const state = {
     error: '',
     isLoading: false,
     loadedKey: '',
+    target: localStorage.getItem('poe2-rub-target') || 'divine',
+    historyDays: Number(localStorage.getItem('poe2-rub-days') ?? 30),
   },
   accountActiveTab: localStorage.getItem('poe2-account-tab') || 'tracking',
   sellerLots: null,
@@ -1321,6 +1323,18 @@ function bindAccountEvents() {
   byId('save-default-seller')?.addEventListener('click', saveDefaultSellerFromProfile);
   byId('save-lot-default-seller')?.addEventListener('click', saveDefaultSellerFromSearch);
   byId('refresh-rub-market')?.addEventListener('click', () => loadRubMarket({ refresh: true }));
+  byId('rub-currency-select')?.addEventListener('change', event => {
+    const next = String(event.target.value || 'divine');
+    state.rubMarket.target = next;
+    localStorage.setItem('poe2-rub-target', next);
+    loadRubMarket({ refresh: true });
+  });
+  byId('rub-history-days')?.addEventListener('change', event => {
+    const next = Number(event.target.value);
+    state.rubMarket.historyDays = Number.isFinite(next) ? next : 30;
+    localStorage.setItem('poe2-rub-days', String(state.rubMarket.historyDays));
+    loadRubMarket({ refresh: true });
+  });
   byId('cabinet-panel')?.addEventListener('click', event => {
     const tab = event.target.closest('[data-account-tab]');
     if (!tab) return;
@@ -2850,12 +2864,19 @@ async function runAiCurrencyAnalysis() {
 }
 
 function rubMarketTarget() {
+  if (state.rubMarket.target) return state.rubMarket.target;
   if (hasTarget('divine')) return 'divine';
   return state.account.benchmarkCurrency || selectedTarget() || defaultTarget();
 }
 
+function rubMarketHistoryDays() {
+  const days = Number(state.rubMarket.historyDays);
+  if (days === 0 || days === 7 || days === 30) return days;
+  return 30;
+}
+
 function rubMarketKey() {
-  return `${byId('live-league')?.value || ''}|${rubMarketTarget()}`;
+  return `${byId('live-league')?.value || ''}|${rubMarketTarget()}|${rubMarketHistoryDays()}`;
 }
 
 function formatRub(value) {
@@ -2910,7 +2931,7 @@ async function loadRubMarket(options = {}) {
       league: byId('live-league')?.value || '',
       target: rubMarketTarget(),
       refresh: options.refresh ? 'true' : 'false',
-      history_days: '30',
+      history_days: String(rubMarketHistoryDays()),
     });
     const data = await fetchAccountJson(`/api/account/funpay-rub?${params.toString()}`);
     state.rubMarket.context = data;
@@ -2994,6 +3015,209 @@ function rubCalendarConfidenceLabel(value) {
   return t(key || 'rubCalendarConfidenceInsufficient');
 }
 
+function rubWeekdayShortLabel(weekday) {
+  const index = Number(weekday);
+  const keys = ['weekdayMonShort', 'weekdayTueShort', 'weekdayWedShort', 'weekdayThuShort', 'weekdayFriShort', 'weekdaySatShort', 'weekdaySunShort'];
+  return keys[index] ? t(keys[index]) : '-';
+}
+
+function formatRubFreshness(seconds) {
+  const num = optionalFiniteNumber(seconds);
+  if (num === null) return '';
+  if (num < 90) return `${t('rubFreshnessPrefix')}: ${t('rubJustNow')}`;
+  const mins = Math.round(num / 60);
+  if (mins < 90) return `${t('rubFreshnessPrefix')}: ${mins} ${t('rubMinutesAgo')}`;
+  const hours = Math.round(num / 3600);
+  if (hours < 48) return `${t('rubFreshnessPrefix')}: ${hours} ${t('rubHoursAgo')}`;
+  const days = Math.round(num / 86400);
+  return `${t('rubFreshnessPrefix')}: ${days} ${t('rubDaysAgo')}`;
+}
+
+function rubCurrencyOptionLabel(item) {
+  const localized = currencyLabel(item.id);
+  if (localized && localized !== item.id) return localized;
+  return state.lang === 'ru' ? (item.name || item.id) : item.id;
+}
+
+function syncRubMarketControls(context) {
+  const currencySelect = byId('rub-currency-select');
+  const available = Array.isArray(context.available_currencies) ? context.available_currencies : [];
+  if (currencySelect) {
+    const items = available.length
+      ? available
+      : [{ id: rubMarketTarget(), name: rubMarketTarget() }];
+    const currentTarget = rubMarketTarget();
+    const hasCurrent = items.some(item => item.id === currentTarget);
+    const effectiveTarget = (hasCurrent || state.rubMarket.isLoading) ? currentTarget : items[0].id;
+    const optionMarkup = items
+      .map(item => `<option value="${escapeHtml(item.id)}"${item.id === effectiveTarget ? ' selected' : ''}>${escapeHtml(rubCurrencyOptionLabel(item))}</option>`)
+      .join('');
+    if (currencySelect.dataset.renderedOptions !== optionMarkup) {
+      currencySelect.innerHTML = optionMarkup;
+      currencySelect.dataset.renderedOptions = optionMarkup;
+    }
+    if (items.some(item => item.id === effectiveTarget)) {
+      currencySelect.value = effectiveTarget;
+    }
+    // После завершения загрузки, если выбранная ранее валюта отсутствует в новой лиге, синхронизируем состояние и подгружаем её контекст.
+    if (available.length && !hasCurrent && effectiveTarget && effectiveTarget !== currentTarget && !state.rubMarket.isLoading) {
+      state.rubMarket.target = effectiveTarget;
+      localStorage.setItem('poe2-rub-target', effectiveTarget);
+      loadRubMarket({ refresh: true }).catch(() => {});
+    }
+  }
+  const daysSelect = byId('rub-history-days');
+  if (daysSelect) {
+    daysSelect.value = String(rubMarketHistoryDays());
+  }
+}
+
+function rubTrendDirectionLabel(direction) {
+  const map = {
+    up: 'rubTrendUp',
+    down: 'rubTrendDown',
+    flat: 'rubTrendFlat',
+    unknown: 'rubTrendUnknown',
+  };
+  return t(map[direction] || 'rubTrendUnknown');
+}
+
+function rubWeekendBiasLabel(bias) {
+  const map = {
+    weekend_higher: 'rubWeekendHigher',
+    weekend_lower: 'rubWeekendLower',
+    neutral: 'rubWeekendNeutral',
+    insufficient_data: 'rubWeekendInsufficient',
+  };
+  return t(map[bias] || 'rubWeekendInsufficient');
+}
+
+function rubForecastConfidenceLabel(conf) {
+  const map = {
+    high: 'rubForecastConfidenceHigh',
+    medium: 'rubForecastConfidenceMedium',
+    low: 'rubForecastConfidenceLow',
+  };
+  return t(map[conf] || 'rubForecastConfidenceLow');
+}
+
+function renderRubDynamicsMarkup(context) {
+  const dynamics = context.dynamics;
+  if (!dynamics) return '';
+  const trend = dynamics.trend || {};
+  const cov = dynamics.coverage || {};
+  const wknd = dynamics.weekend_effect || {};
+  const fc = dynamics.forecast || {};
+  const cross = dynamics.cross_league_reference || null;
+  const inGame = dynamics.in_game_reference || null;
+
+  const slopeDay = optionalFiniteNumber(trend.slope_pct_per_day);
+  const slopeWeek = optionalFiniteNumber(trend.slope_pct_per_week);
+  const devTrend = optionalFiniteNumber(trend.deviation_from_trend_pct);
+  const volDay = optionalFiniteNumber(trend.daily_volatility_pct);
+
+  const trendParts = [];
+  if (slopeDay !== null) trendParts.push(`${t('rubTrendSlopeDay')}: ${formatChange(slopeDay)}`);
+  if (slopeWeek !== null) trendParts.push(`${t('rubTrendSlopeWeek')}: ${formatChange(slopeWeek)}`);
+  if (devTrend !== null) trendParts.push(`${t('rubTrendDeviation')}: ${formatChange(devTrend)}`);
+  if (volDay !== null) trendParts.push(`${t('rubVolatilityDay')}: ${volDay.toFixed(1)}%`);
+  const covLine = `${t('rubCoverageDays')}: ${formatAmount(cov.observed_days || 0)}${cov.missing_days > 0 ? ` · ${t('rubCoverageGaps')}: ${formatAmount(cov.missing_days)}` : ''}`;
+
+  const wkndContrast = optionalFiniteNumber(wknd.shrunk_contrast_pct ?? wknd.paired_contrast_pct);
+  const wkndValueClass = wknd.bias === 'weekend_higher' ? 'change-up' : wknd.bias === 'weekend_lower' ? 'change-down' : '';
+  const wkndHeadline = wkndContrast !== null && wknd.paired_weeks >= 2
+    ? `${formatChange(wkndContrast)} · ${rubWeekendBiasLabel(wknd.bias)}`
+    : rubWeekendBiasLabel(wknd.bias);
+  const wkndMeta = `${t('rubPairedWeeks')}: ${formatAmount(wknd.paired_weeks || 0)} (${formatAmount(wknd.workweek_days || 0)} / ${formatAmount(wknd.weekend_days || 0)} ${t('rubWeekdayDaysShort')})`;
+
+  let crossNote = '';
+  if (cross && cross.league_days > 0) {
+    const cWknd = cross.weekend_effect || {};
+    const cVal = optionalFiniteNumber(cWknd.shrunk_contrast_pct ?? cWknd.unpaired_diff_pct);
+    const cDetail = cVal !== null
+      ? `${formatChange(cVal)} (${t('rubPairedWeeks')}: ${formatAmount(cWknd.paired_weeks || 0)}, ${formatAmount(cross.league_days)} ${t('rubLeagueDaysLabel')})`
+      : `${formatAmount(cross.league_days)} ${t('rubLeagueDaysLabel')}`;
+    crossNote = `<small class="rub-cross-note">${t('rubCrossLeagueNote')}: ${escapeHtml(cDetail)}</small>`;
+  }
+
+  const fcTargetLabel = fc.target_kind === 'next_workweek' ? t('rubForecastTargetWorkweek') : t('rubForecastTargetWeekend');
+  const fcChange = optionalFiniteNumber(fc.projected_change_pct);
+  const fcLow = optionalFiniteNumber(fc.range_low);
+  const fcHigh = optionalFiniteNumber(fc.range_high);
+  const fcTrendPart = optionalFiniteNumber(fc.trend_component_pct);
+  const fcSeasPart = optionalFiniteNumber(fc.seasonal_component_pct);
+  const fcValueClass = fc.direction === 'up' ? 'change-up' : fc.direction === 'down' ? 'change-down' : '';
+
+  let fcHeadline = t('rubForecastInsufficient');
+  let fcSub1 = t('rubForecastEarlyHint');
+  if (fc.status !== 'insufficient_data' && fcLow !== null && fcHigh !== null) {
+    fcHeadline = `${formatRub(fcLow)} – ${formatRub(fcHigh)}${fcChange !== null ? ` (${formatChange(fcChange)})` : ''}`;
+    fcSub1 = `${fcTargetLabel}${fc.target_date ? ` (${escapeHtml(fc.target_date)})` : ''} · ${t('rubForecastBreakdown')}: ${fcTrendPart !== null ? formatChange(fcTrendPart) : '-'} / ${fcSeasPart !== null ? formatChange(fcSeasPart) : '-'}`;
+  }
+  const inGameLine = inGame && optionalFiniteNumber(inGame.price) !== null
+    ? `<small class="rub-ingame-note">${t('rubInGameRef')}: ${formatAmount(inGame.price)} ${escapeHtml(currencyLabel(inGame.quote_currency))}${optionalFiniteNumber(inGame.change_24h_pct) !== null ? ` (${t('rubChange24h')}: ${formatChange(inGame.change_24h_pct)})` : ''}</small>`
+    : '';
+
+  return `
+    <article class="rub-analysis-card rub-dynamics-card">
+      <span class="summary-label">${t('rubTrendTitle')}</span>
+      <strong class="${trend.direction === 'up' ? 'change-up' : trend.direction === 'down' ? 'change-down' : ''}">${rubTrendDirectionLabel(trend.direction)}</strong>
+      <small>${escapeHtml(trendParts.join(' · ') || covLine)}</small>
+      <small>${escapeHtml(covLine)}</small>
+    </article>
+    <article class="rub-analysis-card rub-dynamics-card">
+      <span class="summary-label">${t('rubWeekendTitle')}</span>
+      <strong class="${wkndValueClass}">${escapeHtml(wkndHeadline)}</strong>
+      <small>${escapeHtml(wkndMeta)}</small>
+      ${crossNote}
+    </article>
+    <article class="rub-analysis-card rub-dynamics-card">
+      <span class="summary-label">${t('rubForecastTitle')}</span>
+      <strong class="${fcValueClass}">${escapeHtml(fcHeadline)}</strong>
+      <small>${escapeHtml(fcSub1)}</small>
+      <small>${rubForecastConfidenceLabel(fc.confidence)}</small>
+      ${inGameLine}
+    </article>
+  `;
+}
+
+function renderRubWeekdayStripMarkup(context) {
+  const dynamics = context.dynamics;
+  if (!dynamics) return '';
+  const primaryWeekdays = Array.isArray(dynamics.weekdays) ? dynamics.weekdays : [];
+  const primaryActive = primaryWeekdays.filter(item => item.shrunk_residual_pct !== null).length;
+  const cross = dynamics.cross_league_reference;
+  const useCross = primaryActive < 3 && cross && Array.isArray(cross.weekdays) && cross.weekdays.some(item => item.shrunk_residual_pct !== null);
+  const rows = useCross ? cross.weekdays : primaryWeekdays;
+  if (!rows.some(item => item.shrunk_residual_pct !== null)) return '';
+
+  const maxAbs = Math.max(4, ...rows.map(item => Math.abs(Number(item.shrunk_residual_pct || 0))));
+  const title = useCross ? t('rubWeekdayStripCrossTitle') : t('rubWeekdayStripTitle');
+  const cells = rows.map(item => {
+    const val = optionalFiniteNumber(item.shrunk_residual_pct);
+    const pctHeight = val !== null ? Math.min(100, Math.max(8, Math.round((Math.abs(val) / maxAbs) * 100))) : 0;
+    const cls = val === null ? 'empty' : val > 0.5 ? 'up' : val < -0.5 ? 'down' : 'flat';
+    const isWeekend = Number(item.weekday) >= 4;
+    return `
+      <div class="rub-weekday-cell ${cls}${isWeekend ? ' weekend' : ''}">
+        <span class="rub-weekday-name">${rubWeekdayShortLabel(item.weekday)}</span>
+        <div class="rub-weekday-bar-track">
+          ${val !== null ? `<div class="rub-weekday-bar" style="height:${pctHeight}%"></div>` : ''}
+        </div>
+        <strong class="rub-weekday-val">${val !== null ? formatChange(val) : '-'}</strong>
+        <small>${formatAmount(item.days || 0)} ${t('rubWeekdayDaysShort')}</small>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="rub-weekday-strip-head">
+      <span class="summary-label">${escapeHtml(title)}</span>
+    </div>
+    <div class="rub-weekday-strip-grid">${cells}</div>
+  `;
+}
+
 function rubCalendarRecommendationCard(kind, data, calendar) {
   if (!data) {
     return `
@@ -3007,13 +3231,16 @@ function rubCalendarRecommendationCard(kind, data, calendar) {
   const intervals = Array.isArray(data.hour_intervals) ? data.hour_intervals : [];
   const intervalText = intervals.length ? intervals.map(rubHourRangeLabel).join(', ') : t('rubCalendarNoIntervals');
   const avgPrice = optionalFiniteNumber(data.avg_price);
+  const relTrend = optionalFiniteNumber(data.rel_to_trend_pct);
   const sourceText = data.hour_source === 'all_days' ? t('rubCalendarAllDaysHours') : t('rubCalendarWeekdayHours');
+  const relPart = relTrend !== null ? ` · ${t('rubCalendarRelTrend')}: ${formatChange(relTrend)}` : '';
+  const basisNote = data.basis === 'detrended' ? ` · ${t('rubCalendarDetrendedHint')}` : '';
   return `
     <article class="rub-analysis-card rub-calendar-card ${kind}">
       <span class="summary-label">${t(kind === 'sell' ? 'rubSellWindowTitle' : 'rubBuyWindowTitle')}</span>
       <strong>${rubWeekdayLabel(data.weekday)} · ${escapeHtml(intervalText)}</strong>
-      <small>${t('rubCalendarAvg')}: ${avgPrice === null ? '-' : formatRub(avgPrice)} · ${t('rubCalendarPoints')}: ${formatAmount(data.points || 0)}</small>
-      <small>${sourceText} · ${rubCalendarConfidenceLabel(calendar?.confidence)}</small>
+      <small>${t('rubCalendarAvg')}: ${avgPrice === null ? '-' : formatRub(avgPrice)}${relPart} · ${t('rubCalendarPoints')}: ${formatAmount(data.points || 0)}</small>
+      <small>${sourceText} · ${rubCalendarConfidenceLabel(calendar?.confidence)}${basisNote}</small>
     </article>
   `;
 }
@@ -3039,27 +3266,53 @@ function renderRubMarketPanel() {
     return;
   }
   const context = state.rubMarket.context || {};
+  syncRubMarketControls(context);
+
+  const leagueMeta = byId('rub-league-meta');
+  if (leagueMeta) {
+    const fl = context.funpay_league || {};
+    const matchedName = fl.matched && Array.isArray(fl.matched_leagues) && fl.matched_leagues.length
+      ? fl.matched_leagues.map(item => item.league).join(', ')
+      : '';
+    const freshness = formatRubFreshness(context.data_freshness_seconds);
+    const leagueBadge = fl.matched
+      ? `<span class="rub-meta-pill ok">${t('rubLeagueMatched')}: ${escapeHtml(matchedName)}</span>`
+      : `<span class="rub-meta-pill warn">${t('rubLeagueUnmatched')}</span>`;
+    const freshBadge = freshness ? `<span class="rub-meta-pill">${escapeHtml(freshness)}</span>` : '';
+    leagueMeta.innerHTML = context.snapshot ? `${leagueBadge}${freshBadge}` : '';
+  }
+
   const focus = context.focus || {};
   const focusPrice = rubMarketPrice(focus);
+  const onlineRef = optionalFiniteNumber(focus.online_reference_price);
+  const change24 = optionalFiniteNumber(focus.change_24h_pct);
+  const change7d = optionalFiniteNumber(focus.change_7d_pct);
   const summary = byId('rub-market-summary');
   if (summary) {
     const snapshot = context.snapshot || {};
+    const priceSub = onlineRef !== null && focusPrice
+      ? `<small>${t('rubLowMarketSub')}: ${formatRub(focusPrice)}${focus.thin_market ? ` · ${t('rubThinMarket')}` : ''}</small>`
+      : (focus.thin_market ? `<small>${t('rubThinMarket')}</small>` : '');
     summary.innerHTML = `
       <div>
-        <span class="summary-label">${t('rubLowMarketRate')}</span>
-        <strong>${focusPrice ? formatRub(focusPrice) : '-'}</strong>
+        <span class="summary-label">${onlineRef !== null ? t('rubOnlineRefRate') : t('rubLowMarketRate')}</span>
+        <strong>${onlineRef !== null ? formatRub(onlineRef) : (focusPrice ? formatRub(focusPrice) : '-')}</strong>
+        ${priceSub}
       </div>
       <div>
-        <span class="summary-label">${t('rubChange24h')}</span>
-        <strong class="${Number(focus.change_24h_pct) > 0 ? 'change-up' : Number(focus.change_24h_pct) < 0 ? 'change-down' : ''}">${focus.change_24h_pct === null || focus.change_24h_pct === undefined ? '-' : formatChange(focus.change_24h_pct)}</strong>
+        <span class="summary-label">${t('rubChange24h')} / ${t('rubChange7d')}</span>
+        <strong class="${change24 > 0 ? 'change-up' : change24 < 0 ? 'change-down' : ''}">${change24 === null ? '-' : formatChange(change24)}</strong>
+        <small>${t('rubChange7d')}: ${change7d === null ? '-' : formatChange(change7d)}</small>
       </div>
       <div>
         <span class="summary-label">${t('rubListedStock')}</span>
         <strong>${formatAmount(focus.listed_stock)}</strong>
+        <small>${t('rubLowMarketStock')}: ${formatAmount(focus.low_market_stock)}</small>
       </div>
       <div>
         <span class="summary-label">${t('rubSellers')}</span>
-        <strong>${formatAmount(focus.seller_count || 0)}</strong>
+        <strong>${formatAmount(focus.online_sellers || 0)} / ${formatAmount(focus.seller_count || 0)}</strong>
+        <small>${t('rubOnlineOfTotal')}</small>
       </div>
       <div>
         <span class="summary-label">${t('marketSnapshot')}</span>
@@ -3073,6 +3326,16 @@ function renderRubMarketPanel() {
     chart.innerHTML = history.length >= 2
       ? miniSignalChart(history.map(point => point.value), t('rubHourlyLowMarket'), focusPrice, focus.change_24h_pct, { series: history, changeLabel: t('rubChange24h') })
       : `<div class="account-market-chart empty">${t('rubHistoryNoData')}</div>`;
+  }
+  const dynamicsEl = byId('rub-market-dynamics');
+  if (dynamicsEl) {
+    dynamicsEl.innerHTML = focusPrice ? renderRubDynamicsMarkup(context) : '';
+  }
+  const weekdaysEl = byId('rub-market-weekdays');
+  if (weekdaysEl) {
+    const stripHtml = focusPrice ? renderRubWeekdayStripMarkup(context) : '';
+    weekdaysEl.innerHTML = stripHtml;
+    weekdaysEl.classList.toggle('d-none', !stripHtml);
   }
   const analytics = byId('rub-market-analytics');
   if (analytics) {
@@ -3095,7 +3358,7 @@ function renderRubMarketPanel() {
         </article>
         <article class="rub-analysis-card">
           <span class="summary-label">${t('rubDepth')}</span>
-          <strong>${formatAmount(focus.low_market_sellers || focus.seller_count || 0)} / ${formatAmount(focus.online_sellers || 0)}</strong>
+          <strong>${formatAmount(focus.online_low_sellers ?? focus.low_market_sellers ?? focus.seller_count ?? 0)} / ${formatAmount(focus.online_sellers || 0)}</strong>
           <small>${t('rubDepthHint')}</small>
         </article>
       `
@@ -3115,6 +3378,7 @@ function renderRubMarketPanel() {
   if (sourceLink) {
     sourceLink.href = context.source_url || 'https://funpay.com/chips/209/';
   }
+  scheduleMiniCanvasHydrate();
 }
 
 function renderNotificationPanel() {

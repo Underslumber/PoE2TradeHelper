@@ -304,10 +304,21 @@
               <h3 data-i18n="rubMarketTitle">Рублевый рынок</h3>
               <p class="panel-hint" data-i18n="rubMarketHint">Закрытая аналитика по сохраненным снимкам публичной витрины FunPay: низ рынка, запас, продавцы и колебания по часам.</p>
             </div>
-            <button id="refresh-rub-market" class="btn btn-outline-light btn-sm" type="button" data-i18n="rubMarketRefresh">Перечитать снимок</button>
+            <div class="rub-market-controls">
+              <select id="rub-currency-select" class="form-select form-select-sm" aria-label="RUB currency"></select>
+              <select id="rub-history-days" class="form-select form-select-sm" aria-label="RUB history period">
+                <option value="7" data-i18n="rubPeriod7d">7 дней</option>
+                <option value="30" selected data-i18n="rubPeriod30d">30 дней</option>
+                <option value="0" data-i18n="rubPeriodAll">Вся история</option>
+              </select>
+              <button id="refresh-rub-market" class="btn btn-outline-light btn-sm" type="button" data-i18n="rubMarketRefresh">Перечитать снимок</button>
+            </div>
           </div>
+          <div id="rub-league-meta" class="rub-league-meta"></div>
           <div id="rub-market-summary" class="rub-market-summary"></div>
           <div id="rub-market-chart" class="rub-market-chart"></div>
+          <div id="rub-market-dynamics" class="rub-market-dynamics"></div>
+          <div id="rub-market-weekdays" class="rub-market-weekdays"></div>
           <div id="rub-market-analytics" class="rub-market-analytics"></div>
           <div id="rub-market-calendar" class="rub-market-calendar"></div>
           <a id="rub-market-source-link" class="source-link" href="https://funpay.com/chips/209/" target="_blank" rel="noopener" data-i18n="rubMarketOpenSource">Открыть витрину FunPay</a>
