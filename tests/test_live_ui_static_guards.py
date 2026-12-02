@@ -331,3 +331,17 @@ def test_signals_page_prioritizes_metrics_over_news_and_links() -> None:
     assert template.index('id="advice-list-market"') < template.index('class="portfolio-advice-panel"')
     assert "currencySignalsOfficialNews" not in app_js
     assert "eventHotspots" in app_js
+
+
+
+def test_mini_charts_use_hidpi_canvas_without_svg_distortion() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_css = (root / "app" / "web" / "static" / "app.css").read_text(encoding="utf-8")
+
+    assert "function drawMiniCanvasChart" in app_js
+    assert "function hydrateMiniCanvasCharts" in app_js
+    assert 'class="mini-chart-canvas"' in app_js
+    assert "data-mini-item-id=" in app_js
+    assert ".mini-chart-canvas-wrap" in app_css
+    assert ".mini-chart-canvas" in app_css

@@ -6667,91 +6667,422 @@ function renderSparkline(values, options = {}) {
   draw();
 }
 
+let miniChartResizeObserver = null;
+let miniChartMutationObserver = null;
+let miniChartHydrateQueued = false;
+
+function drawMiniCanvasChart(chartEl, hoverIdx = null) {
+  if (!chartEl) return;
+  const wrap = chartEl.querySelector('.mini-chart-canvas-wrap');
+  const canvas = chartEl.querySelector('canvas.mini-chart-canvas');
+  if (!wrap || !canvas) return;
+
+  const rect = wrap.getBoundingClientRect();
+  const W = Math.round(rect.width || wrap.clientWidth || 0);
+  const H = Math.round(rect.height || wrap.clientHeight || 148);
+  if (W < 60 || H < 60) return;
+
+  let meta = chartEl._miniChartMeta;
+  if (!meta) {
+    try {
+      meta = JSON.parse(chartEl.dataset.miniChart || 'null');
+      chartEl._miniChartMeta = meta;
+    } catch {
+      return;
+    }
+  }
+  const pts = meta?.pts;
+  if (!Array.isArray(pts) || pts.length < 2) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const cs = getComputedStyle(document.documentElement);
+  const bgCol = cs.getPropertyValue('--c-in').trim() || '#0b1319';
+  const s2Col = cs.getPropertyValue('--c-s2').trim() || '#17222b';
+  const lnCol = cs.getPropertyValue('--c-ln').trim() || '#22313b';
+  const ln2Col = cs.getPropertyValue('--c-ln2').trim() || '#2d3b45';
+  const txCol = cs.getPropertyValue('--c-tx').trim() || '#e6edf3';
+  const muCol = cs.getPropertyValue('--c-mu').trim() || '#91a7b7';
+  const okCol = cs.getPropertyValue('--c-ok').trim() || '#25e7a1';
+  const badCol = cs.getPropertyValue('--c-bad').trim() || '#ff6b6b';
+  const warnCol = cs.getPropertyValue('--c-warn').trim() || '#ffd166';
+  const emaCol = '#60a5fa';
+
+  const isUp = meta.up !== false;
+  const accent = isUp ? okCol : warnCol;
+  const accentRgb = isUp ? '37, 231, 161' : '255, 209, 102';
+
+  const values = pts.map(p => p.v);
+  let minP = Math.min(...values);
+  let maxP = Math.max(...values);
+  let minIdx = 0;
+  let maxIdx = 0;
+  values.forEach((v, i) => {
+    if (v < values[minIdx]) minIdx = i;
+    if (v > values[maxIdx]) maxIdx = i;
+  });
+  const rawSpan = maxP - minP;
+  const padVal = rawSpan > 0 ? rawSpan * 0.16 : Math.max(Math.abs(maxP) * 0.05, 0.01);
+  minP = Math.max(0, minP - padVal);
+  maxP = maxP + padVal;
+  const span = maxP - minP || 1;
+  const yFmt = chartAmountFormatter(minP, maxP, 4);
+
+  const padL = 8;
+  const padR = 58;
+  const padT = 16;
+  const padB = 22;
+  const plotL = padL;
+  const plotR = W - padR;
+  const plotW = Math.max(40, plotR - plotL);
+  const plotT = padT;
+  const plotB = H - padB;
+  const plotH = Math.max(40, plotB - plotT);
+  const n = pts.length;
+
+  const hasTimed = pts.every(p => Number.isFinite(p.ts) && p.ts > 0) && pts[n - 1].ts > pts[0].ts;
+  const minTs = hasTimed ? pts[0].ts : 0;
+  const tsSpan = hasTimed ? (pts[n - 1].ts - minTs) : 1;
+
+  const coords = pts.map((p, i) => ({
+    x: hasTimed
+      ? plotL + ((p.ts - minTs) / tsSpan) * plotW
+      : plotL + (i / (n - 1)) * plotW,
+    y: plotB - ((p.v - minP) / span) * plotH,
+    v: p.v,
+    lbl: p.lbl,
+    shortLbl: p.shortLbl || p.lbl,
+  }));
+  chartEl._miniChartGeom = { plotL, plotR, plotT, plotB, coords, W, H, yFmt };
+
+  // Clear surface
+  ctx.fillStyle = bgCol;
+  ctx.fillRect(0, 0, W, H);
+
+  // Horizontal grid + crisp right Y-axis labels
+  ctx.font = '500 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  const ySteps = 3;
+  for (let s = 0; s <= ySteps; s += 1) {
+    const ratio = s / ySteps;
+    const y = Math.round(plotT + ratio * plotH) + 0.5;
+    const val = maxP - ratio * span;
+    ctx.strokeStyle = 'rgba(145, 167, 183, 0.11)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(plotL, y);
+    ctx.lineTo(plotR, y);
+    ctx.stroke();
+
+    ctx.fillStyle = muCol;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(yFmt(val), plotR + 6, y);
+  }
+
+  // Vertical grid + crisp bottom X-axis labels
+  const maxXTicks = Math.max(2, Math.min(5, Math.floor(plotW / 76)));
+  const xStep = Math.max(1, Math.ceil((n - 1) / (maxXTicks - 1)));
+  ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  for (let i = 0; i < n; i += xStep) {
+    const c = coords[i];
+    const x = Math.round(c.x) + 0.5;
+    ctx.strokeStyle = 'rgba(145, 167, 183, 0.06)';
+    ctx.beginPath();
+    ctx.moveTo(x, plotT);
+    ctx.lineTo(x, plotB);
+    ctx.stroke();
+
+    ctx.fillStyle = muCol;
+    ctx.textAlign = i === 0 ? 'left' : (i >= n - 1 ? 'right' : 'center');
+    ctx.textBaseline = 'top';
+    ctx.fillText(c.shortLbl, i === 0 ? Math.max(plotL, x) : x, plotB + 5);
+  }
+  if ((n - 1) % xStep !== 0 && coords[n - 1].x - coords[Math.floor((n - 1) / xStep) * xStep].x > 42) {
+    ctx.fillStyle = muCol;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText(coords[n - 1].shortLbl, plotR, plotB + 5);
+  }
+
+  // Axis hairlines
+  ctx.strokeStyle = lnCol;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(plotR + 0.5, plotT);
+  ctx.lineTo(plotR + 0.5, plotB);
+  ctx.moveTo(plotL, plotB + 0.5);
+  ctx.lineTo(plotR, plotB + 0.5);
+  ctx.stroke();
+
+  // Smooth Bezier area gradient
+  const grad = ctx.createLinearGradient(0, plotT, 0, plotB);
+  grad.addColorStop(0, `rgba(${accentRgb}, 0.28)`);
+  grad.addColorStop(1, `rgba(${accentRgb}, 0.01)`);
+
+  ctx.beginPath();
+  coords.forEach((c, i) => {
+    if (i === 0) ctx.moveTo(c.x, c.y);
+    else {
+      const prev = coords[i - 1];
+      const mx = (prev.x + c.x) / 2;
+      ctx.bezierCurveTo(mx, prev.y, mx, c.y, c.x, c.y);
+    }
+  });
+  ctx.lineTo(coords[n - 1].x, plotB);
+  ctx.lineTo(coords[0].x, plotB);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Subtle EMA trend line when enough points
+  if (n >= 5) {
+    const k = 2 / (Math.min(7, Math.max(3, Math.round(n / 3))) + 1);
+    let ema = coords[0].v;
+    ctx.save();
+    ctx.beginPath();
+    coords.forEach((c, i) => {
+      ema = i === 0 ? c.v : c.v * k + ema * (1 - k);
+      const ey = plotB - ((ema - minP) / span) * plotH;
+      if (i === 0) ctx.moveTo(c.x, ey);
+      else ctx.lineTo(c.x, ey);
+    });
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
+    ctx.lineWidth = 1.15;
+    ctx.setLineDash([3, 3]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Smooth Bezier price line
+  ctx.beginPath();
+  coords.forEach((c, i) => {
+    if (i === 0) ctx.moveTo(c.x, c.y);
+    else {
+      const prev = coords[i - 1];
+      const mx = (prev.x + c.x) / 2;
+      ctx.bezierCurveTo(mx, prev.y, mx, c.y, c.x, c.y);
+    }
+  });
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.1;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Auto Min / Max labels (only when hovering is off)
+  if (hoverIdx === null && rawSpan > 0) {
+    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = muCol;
+    const drawMiniPeak = (idx, isMax) => {
+      const c = coords[idx];
+      const lbl = yFmt(c.v);
+      const tw = ctx.measureText(lbl).width;
+      const x = Math.max(plotL + tw / 2 + 2, Math.min(plotR - tw / 2 - 2, c.x));
+      const y = isMax ? Math.max(plotT + 7, c.y - 8) : Math.min(plotB - 7, c.y + 9);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, x, y);
+    };
+    drawMiniPeak(maxIdx, true);
+    drawMiniPeak(minIdx, false);
+  }
+
+  // Dashed current price line + glowing endpoint + right Y-axis live badge
+  const lastC = coords[n - 1];
+  const ly = Math.round(lastC.y) + 0.5;
+  ctx.save();
+  ctx.strokeStyle = accent;
+  ctx.globalAlpha = 0.42;
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath();
+  ctx.moveTo(plotL, ly);
+  ctx.lineTo(plotR, ly);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.arc(lastC.x, lastC.y, 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+
+  canvasRoundRectPath(ctx, plotR + 2, ly - 9, padR - 4, 18, 4);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.fillStyle = '#06110e';
+  ctx.font = '700 10.5px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(yFmt(lastC.v), plotR + 6, ly + 0.5);
+
+  // Magnetic Crosshair + Live Axis Pills + Top-left Readout on hover
+  if (hoverIdx !== null && coords[hoverIdx]) {
+    const hc = coords[hoverIdx];
+    const hx = Math.round(hc.x) + 0.5;
+    const hy = Math.round(hc.y) + 0.5;
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(230, 237, 243, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(hx, plotT);
+    ctx.lineTo(hx, plotB);
+    ctx.moveTo(plotL, hy);
+    ctx.lineTo(plotR, hy);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.arc(hx, hy, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${accentRgb}, 0.24)`;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = bgCol;
+    ctx.stroke();
+
+    // Right Y-axis crosshair price pill
+    canvasRoundRectPath(ctx, plotR + 2, hy - 9, padR - 4, 18, 4);
+    ctx.fillStyle = s2Col;
+    ctx.fill();
+    ctx.strokeStyle = ln2Col;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = txCol;
+    ctx.font = '700 10.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(yFmt(hc.v), plotR + 6, hy + 0.5);
+
+    // Bottom X-axis date pill
+    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+    const dtw = ctx.measureText(hc.lbl).width + 10;
+    const dtx = Math.max(plotL, Math.min(plotR - dtw, hx - dtw / 2));
+    canvasRoundRectPath(ctx, dtx, plotB + 2, dtw, 17, 4);
+    ctx.fillStyle = s2Col;
+    ctx.fill();
+    ctx.strokeStyle = ln2Col;
+    ctx.stroke();
+    ctx.fillStyle = txCol;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hc.lbl, dtx + dtw / 2, plotB + 10.5);
+
+    // Compact top-left live readout pill inside canvas
+    const delta = meta.first > 0 ? ((hc.v - meta.first) / meta.first) * 100 : null;
+    const deltaStr = delta !== null ? ` (${formatChange(delta)})` : '';
+    const readout = `${hc.lbl} · ${yFmt(hc.v)}${deltaStr}`;
+    ctx.font = '600 10.5px ui-monospace, SFMono-Regular, monospace';
+    const rw = Math.min(plotW - 8, ctx.measureText(readout).width + 12);
+    canvasRoundRectPath(ctx, plotL + 4, plotT + 2, rw, 18, 4);
+    ctx.fillStyle = 'rgba(16, 25, 32, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = ln2Col;
+    ctx.stroke();
+    ctx.fillStyle = delta !== null ? (delta >= 0 ? okCol : badCol) : txCol;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(readout, plotL + 10, plotT + 11);
+  }
+}
+
+function hydrateMiniCanvasCharts() {
+  document.querySelectorAll('.advice-chart[data-mini-chart]').forEach(chartEl => {
+    const wrap = chartEl.querySelector('.mini-chart-canvas-wrap');
+    if (wrap && miniChartResizeObserver && !wrap._miniObserved) {
+      wrap._miniObserved = true;
+      miniChartResizeObserver.observe(wrap);
+    }
+    drawMiniCanvasChart(chartEl, null);
+  });
+}
+
+function scheduleMiniCanvasHydrate() {
+  if (miniChartHydrateQueued) return;
+  miniChartHydrateQueued = true;
+  window.requestAnimationFrame(() => {
+    miniChartHydrateQueued = false;
+    hydrateMiniCanvasCharts();
+  });
+}
+
 function bindMiniChartInteractions() {
   if (miniChartInteractionsBound) return;
   miniChartInteractionsBound = true;
 
+  if (typeof ResizeObserver !== 'undefined') {
+    miniChartResizeObserver = new ResizeObserver(entries => {
+      entries.forEach(entry => {
+        const chartEl = entry.target?.closest?.('.advice-chart[data-mini-chart]');
+        if (chartEl) drawMiniCanvasChart(chartEl, null);
+      });
+    });
+  }
+
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    miniChartMutationObserver = new MutationObserver(() => scheduleMiniCanvasHydrate());
+    miniChartMutationObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
   let activeChart = null;
 
-  const hideTooltip = chartEl => {
-    if (!chartEl) return;
-    chartEl.querySelector('.advice-chart-crosshair')?.setAttribute('visibility', 'hidden');
-    chartEl.querySelector('.advice-chart-hover-dot')?.setAttribute('visibility', 'hidden');
-    const tip = chartEl.querySelector('.advice-chart-tooltip');
-    if (tip) tip.classList.add('d-none');
-  };
-
   document.addEventListener('pointermove', event => {
-    const svg = event.target?.closest?.('.advice-chart[data-mini-chart] svg');
-    const chartEl = svg?.closest('.advice-chart[data-mini-chart]') || null;
+    const canvas = event.target?.closest?.('.advice-chart[data-mini-chart] canvas.mini-chart-canvas');
+    const chartEl = canvas?.closest('.advice-chart[data-mini-chart]') || null;
     if (activeChart && activeChart !== chartEl) {
-      hideTooltip(activeChart);
+      drawMiniCanvasChart(activeChart, null);
     }
     activeChart = chartEl;
-    if (!chartEl || !svg) return;
+    if (!chartEl || !canvas) return;
 
-    let meta = chartEl._miniChartMeta;
-    if (!meta) {
-      try {
-        meta = JSON.parse(chartEl.dataset.miniChart || 'null');
-        chartEl._miniChartMeta = meta;
-      } catch {
-        return;
-      }
-    }
-    if (!meta?.pts?.length) return;
+    if (!chartEl._miniChartGeom) drawMiniCanvasChart(chartEl, null);
+    const geom = chartEl._miniChartGeom;
+    if (!geom?.coords?.length) return;
 
-    const svgRect = svg.getBoundingClientRect();
-    if (!svgRect.width) return;
-    const relX = ((event.clientX - svgRect.left) / svgRect.width) * meta.w;
-    let best = meta.pts[0];
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = event.clientX - rect.left;
+    let bestIdx = 0;
     let bestDist = Infinity;
-    for (let i = 0; i < meta.pts.length; i += 1) {
-      const dist = Math.abs(meta.pts[i].x - relX);
+    for (let i = 0; i < geom.coords.length; i += 1) {
+      const dist = Math.abs(geom.coords[i].x - x);
       if (dist < bestDist) {
         bestDist = dist;
-        best = meta.pts[i];
+        bestIdx = i;
       }
     }
-
-    const ch = svg.querySelector('.advice-chart-crosshair');
-    const dot = svg.querySelector('.advice-chart-hover-dot');
-    if (ch) {
-      ch.setAttribute('x1', best.x.toFixed(1));
-      ch.setAttribute('x2', best.x.toFixed(1));
-      ch.setAttribute('visibility', 'visible');
-    }
-    if (dot) {
-      dot.setAttribute('cx', best.x.toFixed(1));
-      dot.setAttribute('cy', best.y.toFixed(1));
-      dot.setAttribute('visibility', 'visible');
-    }
-
-    let tip = chartEl.querySelector('.advice-chart-tooltip');
-    if (!tip) {
-      tip = document.createElement('div');
-      tip.className = 'advice-chart-tooltip';
-      chartEl.appendChild(tip);
-    }
-    const delta = meta.first > 0 ? ((best.v - meta.first) / meta.first) * 100 : null;
-    const deltaClass = delta !== null && delta >= 0 ? 'change-up' : 'change-down';
-    tip.innerHTML = `<span class="advice-chart-tooltip-date">${escapeHtml(best.lbl)}</span><strong>${escapeHtml(best.fmt)}</strong>${delta !== null ? `<span class="${deltaClass}">${escapeHtml(formatChange(delta))}</span>` : ''}`;
-    tip.classList.remove('d-none');
-
-    const chartRect = chartEl.getBoundingClientRect();
-    const pxX = (best.x / meta.w) * svgRect.width + (svgRect.left - chartRect.left);
-    const pxY = (best.y / meta.h) * svgRect.height + (svgRect.top - chartRect.top);
-    const flipLeft = pxX > chartRect.width * 0.62;
-    tip.style.left = `${Math.max(6, flipLeft ? pxX - tip.offsetWidth - 10 : pxX + 10)}px`;
-    tip.style.top = `${Math.max(4, Math.min(svgRect.height - tip.offsetHeight - 4, pxY - 22))}px`;
+    drawMiniCanvasChart(chartEl, bestIdx);
   });
 
   document.addEventListener('pointerleave', () => {
     if (activeChart) {
-      hideTooltip(activeChart);
+      drawMiniCanvasChart(activeChart, null);
       activeChart = null;
     }
   });
+
+  document.addEventListener('click', event => {
+    const chartEl = event.target?.closest?.('.advice-chart[data-mini-item-id]');
+    if (!chartEl) return;
+    const itemId = chartEl.dataset.miniItemId;
+    if (!itemId) return;
+    if (findEntry(itemId)) {
+      switchMainView('market');
+      openItemDetail(itemId);
+    }
+  });
+
+  scheduleMiniCanvasHydrate();
 }
 
 function miniSignalChart(values, basisText, currentValue = null, changeValue = null, options = {}) {
@@ -6759,118 +7090,59 @@ function miniSignalChart(values, basisText, currentValue = null, changeValue = n
   if (data.length < 2) {
     return `<aside class="advice-chart empty"><span>${t('noSignalChart')}</span></aside>`;
   }
-  miniChartIdCounter += 1;
-  const gradId = `mini-grad-${miniChartIdCounter}`;
-  const width = 960;
-  const height = 136;
-  const leftPad = 14;
   const absoluteCurrent = Number(currentValue);
   const canScaleValues = Number.isFinite(absoluteCurrent) && absoluteCurrent > 0 && data.every(value => value > 0);
   const scale = canScaleValues ? absoluteCurrent / data[data.length - 1] : 1;
   const scaledData = data.map(value => value * scale);
-  const rightPad = 76;
-  const topPad = 12;
-  const bottomPad = 28;
-  const min = Math.min(...scaledData);
-  const max = Math.max(...scaledData);
-  const range = max - min || 1;
-  const plotBottom = height - bottomPad;
-  const plotRight = width - rightPad;
-  const plotWidth = plotRight - leftPad;
-  const plotHeight = plotBottom - topPad;
   const timedSeries = normalizedTimedSeries(options.series, data.length);
-  const minTs = timedSeries.length ? timedSeries[0].ts : null;
-  const maxTs = timedSeries.length ? timedSeries[timedSeries.length - 1].ts : null;
-  const timeRange = timedSeries.length && maxTs > minTs ? maxTs - minTs : null;
-  const points = scaledData.map((value, index) => {
-    const x = timeRange
-      ? leftPad + ((timedSeries[index].ts - minTs) / timeRange) * plotWidth
-      : leftPad + (index / (scaledData.length - 1)) * plotWidth;
-    const y = plotBottom - ((value - min) / range) * plotHeight;
-    return { x, y, value };
-  });
-  const polyline = points.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ');
-  const area = `${leftPad},${plotBottom} ${polyline} ${plotRight},${plotBottom}`;
-  const current = points[points.length - 1];
-  const directionClass = scaledData[scaledData.length - 1] >= scaledData[0] ? 'up' : 'down';
-  const tickStep = Math.max(1, Math.ceil((points.length - 1) / 6));
-  const gridPoints = points
-    .map((point, index) => ({ ...point, index }))
-    .filter(point => point.index === 0 || point.index === points.length - 1 || point.index % tickStep === 0);
-  const gridX = gridPoints.map(point => point.x);
-  const gridY = [0, 0.3333, 0.6667, 1].map(ratio => topPad + ratio * plotHeight);
-  const valueAtY = y => max - ((y - topPad) / plotHeight) * range;
-  const locale = state.lang === 'ru' ? 'ru-RU' : 'en-GB';
-  const dateFormatter = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit' });
-  const dateTimeFormatter = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const today = new Date();
-  const xLabels = Array.isArray(options.xLabels) ? options.xLabels : [];
-  const dayLabels = timedSeries.length ? timedAxisLabels(points, timedSeries).map(({ point, label }) => (
-    `<text class="advice-chart-x-label" x="${point.x.toFixed(2)}" y="${height - 7}" text-anchor="middle">${label}</text>`
-  )).join('') : gridPoints.map(point => {
-    const index = point.index;
-    const daysAgo = scaledData.length - 1 - index;
-    const date = new Date(today);
-    date.setDate(today.getDate() - daysAgo);
-    const label = xLabels[index] || dateFormatter.format(date);
-    return `<text class="advice-chart-x-label" x="${point.x.toFixed(2)}" y="${height - 7}" text-anchor="middle">${label}</text>`;
-  }).join('');
-  const yValueFormatter = chartAmountFormatter(min, max, gridY.length - 1);
-  const valueLabels = gridY.map(y => (
-    `<text class="advice-chart-y-label" x="${plotRight + 8}" y="${(y + 3.5).toFixed(2)}" text-anchor="start">${yValueFormatter(valueAtY(y))}</text>`
-  )).join('');
   const displayCurrent = scaledData[scaledData.length - 1];
   const firstValue = scaledData[0];
+  const directionClass = displayCurrent >= firstValue ? 'up' : 'down';
   const numericChange = Number(changeValue);
   const change = Number.isFinite(numericChange) ? numericChange : (firstValue ? ((displayCurrent - firstValue) / firstValue) * 100 : null);
   const changeLabel = options.changeLabel || t('sevenDayChange');
+  const min = Math.min(...scaledData);
+  const max = Math.max(...scaledData);
+  const yValueFormatter = chartAmountFormatter(min, max, 4);
 
-  const hoverMeta = {
-    w: width,
-    h: height,
+  const locale = state.lang === 'ru' ? 'ru-RU' : 'en-GB';
+  const dateFormatter = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit' });
+  const dateTimeFormatter = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const timeFormatter = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
+  const spanSec = timedSeries.length >= 2 ? Math.max(0, timedSeries[timedSeries.length - 1].ts - timedSeries[0].ts) : 0;
+  const today = new Date();
+  const xLabels = Array.isArray(options.xLabels) ? options.xLabels : [];
+
+  const payload = {
+    up: displayCurrent >= firstValue,
     first: firstValue,
-    pts: points.map((point, index) => {
+    current: displayCurrent,
+    pts: scaledData.map((value, index) => {
+      const ts = timedSeries[index]?.ts || null;
       let lbl = xLabels[index] || '';
-      if (!lbl && timedSeries[index]) {
-        lbl = dateTimeFormatter.format(new Date(timedSeries[index].ts * 1000));
+      let shortLbl = lbl;
+      if (!lbl && ts) {
+        const d = new Date(ts * 1000);
+        lbl = dateTimeFormatter.format(d);
+        shortLbl = spanSec > 0 && spanSec <= 36 * 3600 ? timeFormatter.format(d) : dateFormatter.format(d);
       } else if (!lbl) {
         const d = new Date(today);
         d.setDate(today.getDate() - (scaledData.length - 1 - index));
         lbl = dateFormatter.format(d);
+        shortLbl = lbl;
       }
-      return {
-        x: Number(point.x.toFixed(1)),
-        y: Number(point.y.toFixed(1)),
-        v: point.value,
-        fmt: yValueFormatter(point.value),
-        lbl,
-      };
+      return { v: value, ts, lbl, shortLbl };
     }),
   };
 
+  const itemIdAttr = options.itemId ? ` data-mini-item-id="${escapeHtml(options.itemId)}"` : '';
+  const clickableClass = options.itemId ? ' is-clickable' : '';
+
   return `
-    <aside class="advice-chart ${directionClass}" data-mini-chart="${escapeHtml(JSON.stringify(hoverMeta))}">
-      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${t('priceChartLabel')}">
-        <defs>
-          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" class="advice-chart-grad-top"/>
-            <stop offset="100%" class="advice-chart-grad-bottom"/>
-          </linearGradient>
-        </defs>
-        ${gridX.map(x => `<line class="advice-chart-grid day" x1="${x.toFixed(2)}" y1="${topPad}" x2="${x.toFixed(2)}" y2="${plotBottom}"></line>`).join('')}
-        ${gridY.map(y => `<line class="advice-chart-grid" x1="${leftPad}" y1="${y.toFixed(2)}" x2="${plotRight}" y2="${y.toFixed(2)}"></line>`).join('')}
-        <line class="advice-chart-axis" x1="${plotRight}" y1="${topPad}" x2="${plotRight}" y2="${plotBottom}"></line>
-        <polygon class="advice-chart-area" points="${area}" fill="url(#${gradId})"></polygon>
-        <line class="advice-chart-current-line" x1="${leftPad}" y1="${current.y.toFixed(2)}" x2="${plotRight}" y2="${current.y.toFixed(2)}"></line>
-        <polyline class="advice-chart-line" points="${polyline}"></polyline>
-        <circle class="advice-chart-point" cx="${current.x.toFixed(2)}" cy="${current.y.toFixed(2)}" r="3.6"></circle>
-        <rect class="advice-chart-live-pill" x="${plotRight + 4}" y="${(current.y - 9).toFixed(2)}" width="${rightPad - 6}" height="18" rx="4"></rect>
-        <text class="advice-chart-live-text" x="${plotRight + 9}" y="${(current.y + 3.5).toFixed(2)}" text-anchor="start">${yValueFormatter(displayCurrent)}</text>
-        <line class="advice-chart-crosshair" x1="0" y1="${topPad}" x2="0" y2="${plotBottom}" visibility="hidden"></line>
-        <circle class="advice-chart-hover-dot" cx="0" cy="0" r="4.5" visibility="hidden"></circle>
-        ${valueLabels}
-        ${dayLabels}
-      </svg>
+    <aside class="advice-chart ${directionClass}${clickableClass}" data-mini-chart="${escapeHtml(JSON.stringify(payload))}"${itemIdAttr}>
+      <div class="mini-chart-canvas-wrap">
+        <canvas class="mini-chart-canvas" role="img" aria-label="${escapeHtml(t('priceChartLabel'))}"></canvas>
+      </div>
       <div class="advice-chart-label"><span>${t('currentPoint')}: ${yValueFormatter(displayCurrent)}</span><span>${escapeHtml(changeLabel)}: ${formatChange(change)}</span></div>
       <div class="advice-chart-basis">${t('signalBasis')}: ${basisText}</div>
     </aside>
@@ -8059,7 +8331,7 @@ function renderDealCandidate(item) {
             <span>${t('rangePosition')}: ${rangeText}${rangePct}</span>
           </div>
         </div>
-        ${miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change)}
+        ${miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change, { itemId: item.entry?.id || item.row?.id })}
       </div>
     </article>
   `;
@@ -8092,7 +8364,7 @@ function renderMarketSignalItem(item, direction) {
             ${item.row.max_volume_currency ? `<span>${t('tradedFor')}: ${currencyMarkup(item.row.max_volume_currency)}</span>` : ''}
           </div>
         </div>
-        ${miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change)}
+        ${miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change, { itemId: item.entry?.id || item.row?.id })}
       </div>
     </article>
   `;
@@ -8127,7 +8399,7 @@ function renderTrendSignalList(list, signals, direction) {
       <div class="advice-title-row"><span class="advice-badge">${badge}</span><strong>${itemTitleMarkup(entryName(item.entry), entryIcon(item.entry))}</strong></div>
       <p>${action}: ${formatPriceAmount(item.value)} ${currencyLabel(item.target)} (${formatChange(item.change)})</p>
       <div class="deal-meta"><span>${t('volume')}: ${formatAmount(item.volume)}</span><span>${t('offers')}: ${formatAmount(item.row.offers || 0)}</span></div>
-    `, miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change));
+    `, miniSignalChart(item.row.sparkline || [], t('priceChartBasis'), item.value, item.change, { itemId: item.entry?.id || item.row?.id }));
     list.appendChild(card);
   });
 }
