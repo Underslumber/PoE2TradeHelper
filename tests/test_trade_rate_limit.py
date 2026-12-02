@@ -153,6 +153,20 @@ def test_trade2_rate_limit_delay_uses_active_restriction() -> None:
     assert delay >= 10
 
 
+def test_trade2_rate_limit_delay_observes_every_rule_window() -> None:
+    delay = trade2_rate_limit_delay(
+        {
+            "X-Rate-Limit-Rules": "Ip,Account",
+            "X-Rate-Limit-Ip": "10:5:60,20:10:60",
+            "X-Rate-Limit-Ip-State": "2:5:0,19:10:0",
+            "X-Rate-Limit-Account": "1:5:30",
+            "X-Rate-Limit-Account-State": "0:5:0",
+        }
+    )
+
+    assert delay >= 10
+
+
 def test_trade2_rate_limited_request_fails_fast_on_long_wait(monkeypatch) -> None:
     class FakeResponse:
         headers = {"Retry-After": "30"}
@@ -190,5 +204,143 @@ def test_trade2_rate_limited_request_tracks_routes_independently(monkeypatch) ->
     monkeypatch.setattr(rate_limit, "MAX_RATE_LIMIT_WAIT_SECONDS", 1.0)
     try:
         asyncio.run(run_check())
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
+
+
+def test_background_requests_use_bounded_global_pacing_across_proxies(monkeypatch) -> None:
+    clock = [0.0]
+    request_times = []
+    sleeps = []
+
+    class FakeResponse:
+        headers = {}
+
+    async def scenario():
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        async def request():
+            request_times.append(clock[0])
+            return FakeResponse()
+
+        monkeypatch.setattr(rate_limit.asyncio, "sleep", sleep)
+        await trade2_rate_limited_request(request, route_key="proxy-a", background=True)
+        await trade2_rate_limited_request(request, route_key="proxy-b", background=True)
+
+    monkeypatch.setattr(rate_limit.time, "time", lambda: clock[0])
+    rate_limit.reset_trade2_rate_limit_state()
+    try:
+        asyncio.run(scenario())
+        assert request_times == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, 2 * rate_limit.BACKGROUND_DEFAULT_INTERVAL_SECONDS]
+        assert sleeps == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, rate_limit.BACKGROUND_DEFAULT_INTERVAL_SECONDS]
+        assert max(sleeps) < rate_limit.MAX_RATE_LIMIT_WAIT_SECONDS
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
+
+
+@pytest.mark.parametrize("first_background", [False, True])
+def test_hard_route_cooldown_is_shared_by_interactive_and_background(first_background, monkeypatch) -> None:
+    calls = []
+
+    class FakeResponse:
+        headers = {"Retry-After": "30"}
+
+    async def request():
+        calls.append("called")
+        return FakeResponse()
+
+    async def run_check():
+        rate_limit.reset_trade2_rate_limit_state()
+        await trade2_rate_limited_request(request, route_key="shared-route", background=first_background)
+        with pytest.raises(Trade2RateLimitWaitError, match="retry after"):
+            await trade2_rate_limited_request(request, route_key="shared-route", background=not first_background)
+
+    monkeypatch.setattr(rate_limit, "MAX_RATE_LIMIT_WAIT_SECONDS", 8.0)
+    monkeypatch.setattr(rate_limit, "BACKGROUND_INITIAL_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(rate_limit, "BACKGROUND_DEFAULT_INTERVAL_SECONDS", 0.0)
+    try:
+        asyncio.run(run_check())
+        assert calls == ["called"]
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
+
+
+def test_background_slow_window_is_smoothed_without_hard_rate_limit(monkeypatch) -> None:
+    clock = [0.0]
+    request_times = []
+    sleeps = []
+
+    class FirstResponse:
+        headers = {
+            "X-Rate-Limit-Rules": "Ip",
+            "X-Rate-Limit-Ip": "10:120:60",
+            "X-Rate-Limit-Ip-State": "1:120:0",
+        }
+
+    class LaterResponse:
+        headers = {}
+
+    async def scenario():
+        responses = [FirstResponse(), LaterResponse(), LaterResponse()]
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        async def request():
+            request_times.append(clock[0])
+            return responses.pop(0)
+
+        monkeypatch.setattr(rate_limit.asyncio, "sleep", sleep)
+        for group in ("search", "fetch", "search"):
+            await trade2_rate_limited_request(request, route_key="proxy-a", background=True, pacing_group=group)
+
+    monkeypatch.setattr(rate_limit.time, "time", lambda: clock[0])
+    monkeypatch.setattr(rate_limit, "MAX_RATE_LIMIT_WAIT_SECONDS", 8.0)
+    rate_limit.reset_trade2_rate_limit_state()
+    try:
+        asyncio.run(scenario())
+        assert request_times == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, 16.5, 31.5]
+        assert sleeps == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, 15.0, 15.0]
+        assert rate_limit._trade2_next_request_ts_by_route["proxy-a"] == 2.1
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
+
+
+def test_background_pacing_advances_after_failed_network_attempt(monkeypatch) -> None:
+    clock = [0.0]
+    request_times = []
+    sleeps = []
+
+    class FakeResponse:
+        headers = {}
+
+    async def scenario():
+        outcomes = [RuntimeError("network failed"), FakeResponse()]
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        async def request():
+            request_times.append(clock[0])
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(rate_limit.asyncio, "sleep", sleep)
+        with pytest.raises(RuntimeError, match="network failed"):
+            await trade2_rate_limited_request(request, route_key="proxy-a", background=True)
+        await trade2_rate_limited_request(request, route_key="proxy-b", background=True)
+
+    monkeypatch.setattr(rate_limit.time, "time", lambda: clock[0])
+    rate_limit.reset_trade2_rate_limit_state()
+    try:
+        asyncio.run(scenario())
+        assert request_times == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, 2 * rate_limit.BACKGROUND_DEFAULT_INTERVAL_SECONDS]
+        assert sleeps == [rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS, rate_limit.BACKGROUND_DEFAULT_INTERVAL_SECONDS]
     finally:
         rate_limit.reset_trade2_rate_limit_state()

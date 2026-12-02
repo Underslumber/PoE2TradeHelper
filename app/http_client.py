@@ -317,6 +317,7 @@ class OutboundHttpxClient:
         failover_response_methods: Iterable[str] | None = None,
         failover_on_response: bool | None = None,
         failover_on_rate_limit: bool = False,
+        single_attempt: bool = False,
         **kwargs: Any,
     ):
         self._kwargs = dict(kwargs)
@@ -324,6 +325,7 @@ class OutboundHttpxClient:
         self._proxy_url = ""
         self._proxy_group = _normalize_proxy_group(proxy_group)
         self._failover_on_rate_limit = failover_on_rate_limit
+        self._single_attempt = single_attempt
         self._failover_response_methods = (
             {item.upper() for item in failover_response_methods}
             if failover_response_methods is not None
@@ -374,12 +376,14 @@ class OutboundHttpxClient:
         return method in self._failover_response_methods
 
     async def _send(self, method_name: str, *args: Any, **kwargs: Any) -> httpx.Response:
-        attempts = _proxy_failover_attempts(self._proxy_group)
+        attempts = 1 if self._single_attempt else _proxy_failover_attempts(self._proxy_group)
         for attempt in range(1, attempts + 1):
             if not self._client:
                 await self._open_client()
             try:
                 response = await getattr(self._client, method_name)(*args, **kwargs)
+                if self._single_attempt and response.status_code == 429:
+                    return response
                 should_switch, _reason = should_failover_response(response)
                 retry_after = _retry_after_seconds(response)
                 if self._failover_on_rate_limit and retry_after and self._response_failover_allowed(method_name, args):

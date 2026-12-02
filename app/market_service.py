@@ -241,11 +241,15 @@ class MarketSnapshotService:
                     rub_summary = await self._collect_funpay_rub_snapshot()
                 try:
                     categories = self.settings.categories or None
+                    excluded_categories = None
                     if self.settings.item_base_market_enabled and categories is not None:
                         # ItemBases собирается выделенным фоновым обработчиком ниже.
                         # Оставляем общий маршрут при выключенном обработчике и
                         # исключаем повторный сбор при включенном.
                         categories = [category for category in categories if category != "ItemBases"]
+                    elif self.settings.item_base_market_enabled:
+                        # При автоопределении общий сбор тоже должен оставить ItemBases выделенному обработчику.
+                        excluded_categories = {"ItemBases"}
                     if categories == []:
                         summary = {
                             "created_ts": cycle_started,
@@ -266,6 +270,7 @@ class MarketSnapshotService:
                             categories=categories,
                             include_unsupported=self.settings.include_unsupported,
                             currency_targets=self.settings.currency_targets,
+                            excluded_categories=excluded_categories,
                             pause_seconds=self.settings.pause_seconds,
                             force_refresh=True,
                         )
@@ -386,6 +391,7 @@ class MarketSnapshotService:
             return None
 
     async def _collect_item_base_market_snapshot(self) -> dict[str, Any] | None:
+        started = time.monotonic()
         try:
             job, coroutine = start_item_base_market_refresh_job(
                 league=self.current_league,
@@ -431,6 +437,9 @@ class MarketSnapshotService:
                 "priced_rows": len(priced_rows),
                 "high_demand_rows": len(high_demand_rows),
                 "job_status": job_view.get("status"),
+                "duration_seconds": round(time.monotonic() - started, 3),
+                "attempted_base_ids": list(job.get("attempted_base_ids") or []) if coroutine is not None else [],
+                "timeout_count": int(job.get("timeout_count") or 0) if coroutine is not None else 0,
                 "processed_count": job_view.get("processed_count"),
                 "base_total": job_view.get("base_total"),
                 "scan_batch_size": job_view.get("scan_batch_size"),
@@ -439,6 +448,7 @@ class MarketSnapshotService:
                 "fetched_count": job_view.get("fetched_count"),
                 "clean_count": job_view.get("clean_count"),
                 "retry_after": job_view.get("retry_after"),
+                "retry_at": job_view.get("retry_at"),
                 "error": job_view.get("error"),
             }
             self.last_item_base_market_summary = summary

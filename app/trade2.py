@@ -7,11 +7,12 @@ from app.trade.history import (
     read_latest_rates as _read_history_latest_rates,
     read_market_history,
 )
-from app.trade.rate_limit import trade2_rate_limited_request
+from app.trade.rate_limit import Trade2RateLimitWaitError, trade2_rate_limit_delay, trade2_rate_limited_request
 
 import asyncio
 import hashlib
 import json
+import math
 import re
 import statistics
 import time
@@ -88,6 +89,8 @@ ITEM_BASE_MARKET_FETCH_LIMIT = 100
 ITEM_BASE_MARKET_DEFAULT_STATUS = "securable"
 ITEM_BASE_MARKET_DEFAULT_SAMPLE_LIMIT = 100
 ITEM_BASE_MARKET_ROUGH_SAMPLE_LIMIT = 10
+ITEM_BASE_MARKET_ROUGH_REQUEST_TIMEOUT = 30
+ITEM_BASE_MARKET_FAILURE_COOLDOWN = 15 * 60
 ITEM_BASE_MARKET_MIN_GENERAL_LOTS = 1
 ITEM_BASE_MARKET_MAX_SAMPLE_LIMIT = 500
 ITEM_BASE_MARKET_JOB_TTL = 3600
@@ -339,6 +342,11 @@ def _retry_after_wait(response: httpx.Response, context: str, fallback: int = 4)
         suffix = f"; retry after {retry_after}s" if retry_after else ""
         raise RuntimeError(f"{context} rate limited{suffix}")
     return wait
+
+
+def _item_base_rate_limit_error(response: httpx.Response, stage: str) -> RuntimeError:
+    seconds = math.ceil(trade2_rate_limit_delay(response.headers)) or 60
+    return RuntimeError(f"trade2 {stage} rate limited; retry after {seconds}s")
 
 
 CATEGORY_RU = {
@@ -765,23 +773,31 @@ async def _post_search(
     query: dict[str, Any],
     sort: dict[str, str] | None = None,
     api_base: str = TRADE2_RU_BASE,
+    rough: bool = False,
 ) -> dict[str, Any]:
     body = {"query": query, "sort": sort or {"price": "asc"}}
+    request_timeout = ITEM_BASE_MARKET_ROUGH_REQUEST_TIMEOUT if rough else None
     async with _poe2_httpx_client(
         headers=_headers({"Content-Type": "application/json"}),
         timeout=30,
+        single_attempt=rough,
     ) as client:
         url = f"{api_base}/search/poe2/{quote(league, safe='')}"
         response = await trade2_rate_limited_request(
-            lambda: client.post(url, json=body),
+            lambda: asyncio.wait_for(client.post(url, json=body), timeout=request_timeout),
             route_key=_trade2_route_key(client),
+            background=rough,
+            pacing_group="search",
         )
+        if rough and response.status_code == 429:
+            raise _item_base_rate_limit_error(response, "search")
         if response.status_code == 429:
             wait = _retry_after_wait(response, "trade2 search")
             await asyncio.sleep(wait)
             response = await trade2_rate_limited_request(
                 lambda: client.post(url, json=body),
                 route_key=_trade2_route_key(client),
+                background=rough,
             )
         if response.status_code == 429:
             retry_after = response.headers.get("Retry-After")
@@ -796,26 +812,33 @@ async def _fetch_trade_items(
     query_id: str,
     limit: int = 60,
     api_base: str = TRADE2_RU_BASE,
+    rough: bool = False,
 ) -> list[dict[str, Any]]:
     selected_ids = [item_id for item_id in ids[:limit] if item_id]
     if not selected_ids:
         return []
     results: list[dict[str, Any]] = []
-    async with _poe2_httpx_client(headers=_headers(), timeout=30) as client:
+    request_timeout = ITEM_BASE_MARKET_ROUGH_REQUEST_TIMEOUT if rough else None
+    async with _poe2_httpx_client(headers=_headers(), timeout=30, single_attempt=rough) as client:
         chunks = _chunked(selected_ids, 10)
         for index, chunk_ids in enumerate(chunks):
             chunk = ",".join(chunk_ids)
             url = f"{api_base}/fetch/{chunk}"
             response = await trade2_rate_limited_request(
-                lambda: client.get(url, params={"query": query_id}),
+                lambda: asyncio.wait_for(client.get(url, params={"query": query_id}), timeout=request_timeout),
                 route_key=_trade2_route_key(client),
+                background=rough,
+                pacing_group="fetch",
             )
+            if rough and response.status_code == 429:
+                raise _item_base_rate_limit_error(response, "fetch")
             if response.status_code == 429:
                 wait = _retry_after_wait(response, "trade2 fetch")
                 await asyncio.sleep(wait)
                 response = await trade2_rate_limited_request(
                     lambda: client.get(url, params={"query": query_id}),
                     route_key=_trade2_route_key(client),
+                    background=rough,
                 )
             if response.status_code == 429:
                 retry_after = response.headers.get("Retry-After")
@@ -1002,7 +1025,10 @@ async def _cache_item_base_listing_icon(row: dict[str, Any], clean_lots: list[di
     icon = next((str(lot.get("icon") or "") for lot in clean_lots if lot.get("icon")), "")
     if not icon:
         return None
-    return await _cache_item_base_remote_icon(str(row.get("id") or ""), icon)
+    try:
+        return await asyncio.wait_for(_cache_item_base_remote_icon(str(row.get("id") or ""), icon), timeout=3)
+    except asyncio.TimeoutError:
+        return None
 
 
 def _item_base_category_ru(category_id: str, label: str) -> str:
@@ -2418,6 +2444,9 @@ def _item_base_market_job_key(
     min_ilvl: int | None,
     sample_limit: int | None = None,
 ) -> tuple[Any, ...]:
+    if not q.strip():
+        cursor_key = _item_base_market_scan_cursor_key(league, target, status, min_ilvl)
+        return (_item_base_market_scan_checkpoint_key(cursor_key),)
     return (
         league,
         target,
@@ -2511,18 +2540,33 @@ def _item_base_market_scan_checkpoint(
         if not base_id or base_id in seen:
             return None
         seen.add(base_id)
-        normalized_pending.append({"id": base_id, "priority": bool(item.get("priority"))})
+        descriptor = {"id": base_id, "priority": bool(item.get("priority"))}
+        if item.get("deferred") is True:
+            descriptor["deferred"] = True
+        normalized_pending.append(descriptor)
     partial_rows = saved.get("partial_rows")
     if not isinstance(partial_rows, list) or len(partial_rows) > ITEM_BASE_MARKET_SCAN_LIMIT:
         return None
     if any(not isinstance(row, dict) for row in partial_rows):
         return None
     retry_at = _to_float(saved.get("retry_at"))
+    cooldowns = saved.get("cooldowns") or {}
+    # В старой очереди уже могли перенести основы в хвост без отметки deferred.
+    # Их порядок запроса сохраняем, а следующую обычную партию начнём с других основ.
+    legacy_normal = saved.get("legacy_normal", [])
+    if "cooldowns" not in saved:
+        legacy_normal = [item["id"] for item in normalized_pending if not item["priority"]]
+    now = time.time()
     return {
         "version": ITEM_BASE_MARKET_SCAN_CHECKPOINT_VERSION,
         "fingerprint": fingerprint,
         "cursor": cursor,
         "pending": normalized_pending,
+        "legacy_normal": [item for item in legacy_normal if isinstance(item, str)] if isinstance(legacy_normal, list) else [],
+        "cooldowns": {
+            base_id: until for base_id, until in cooldowns.items()
+            if isinstance(until, (float, int)) and until > now
+        } if isinstance(cooldowns, dict) else {},
         "retry_at": retry_at,
         "partial_rows": partial_rows,
     }
@@ -2546,6 +2590,8 @@ def _save_item_base_market_scan_checkpoint(
     pending: list[dict[str, Any]],
     retry_at: float | None = None,
     partial_rows: list[dict[str, Any]] | None = None,
+    cooldowns: dict[str, float] | None = None,
+    legacy_normal: list[str] | None = None,
 ) -> None:
     payload = {
         "version": ITEM_BASE_MARKET_SCAN_CHECKPOINT_VERSION,
@@ -2553,10 +2599,12 @@ def _save_item_base_market_scan_checkpoint(
         "cursor": max(0, int(cursor)),
         "retry_at": _to_float(retry_at),
         "pending": [
-            {"id": str(item.get("id") or ""), "priority": bool(item.get("priority"))}
+            dict(item)
             for item in pending[:ITEM_BASE_MARKET_SCAN_LIMIT]
             if item.get("id")
         ],
+        "cooldowns": cooldowns or {},
+        "legacy_normal": legacy_normal or [],
         "partial_rows": [
             row
             for row in (partial_rows or [])[:ITEM_BASE_MARKET_SCAN_LIMIT]
@@ -2710,7 +2758,10 @@ def _item_base_market_job_view(job: dict[str, Any] | None) -> dict[str, Any] | N
         "clean_count",
         "error",
     }
-    return {key: value for key, value in job.items() if key in allowed}
+    view = {key: value for key, value in job.items() if key in allowed}
+    if view.get("status") == "rate_limited" and view.get("retry_at"):
+        view["retry_after"] = max(0, math.ceil(view["retry_at"] - time.time()))
+    return view
 
 
 def _item_base_market_payload_has_prices(payload: dict[str, Any]) -> bool:
@@ -2725,9 +2776,7 @@ def _item_base_market_payload_has_prices(payload: dict[str, Any]) -> bool:
 def _item_base_market_payload_is_error_only(payload: dict[str, Any]) -> bool:
     rows = payload.get("rows") or []
     errors = payload.get("errors") or []
-    return bool(rows or errors) and not _item_base_market_payload_has_prices(payload) and any(
-        row.get("error") for row in rows
-    )
+    return not _item_base_market_payload_has_prices(payload) and (bool(errors) or any(row.get("error") for row in rows))
 
 
 ITEM_BASE_MARKET_INCOMPLETE_JOB_STATUSES = {"queued", "running", "rate_limited"}
@@ -3087,6 +3136,7 @@ async def _fetch_item_base_market_row_from_search(
     rates: dict[str, float],
     min_ilvl: int | None = None,
     fetch_limit: int | None = None,
+    rough: bool = False,
 ) -> dict[str, Any]:
     row = _base_market_row_from_base(base, min_ilvl=min_ilvl)
     try:
@@ -3095,6 +3145,7 @@ async def _fetch_item_base_market_row_from_search(
             market_search.get("id") or "",
             limit=_item_base_fetch_limit(fetch_limit),
             api_base=ITEM_BASE_MARKET_TRADE2_BASE,
+            rough=rough,
         )
     except Exception as exc:
         return {
@@ -3105,7 +3156,8 @@ async def _fetch_item_base_market_row_from_search(
             "total_scope": "exact",
             "fetched_count": 0,
             "sample_lots": [],
-            "error": str(exc),
+            "error": str(exc) or type(exc).__name__,
+            "timed_out": isinstance(exc, (TimeoutError, httpx.TimeoutException)),
         }
 
     lots = [_normalize_item_listing(item) for item in market_items]
@@ -3314,6 +3366,8 @@ async def run_item_base_market_refresh_job(
     scan_bases: list[dict[str, Any]] = []
     scan_base_indices: dict[str, int] = {}
     pending_scan: list[dict[str, Any]] = []
+    cooldowns: dict[str, float] = {}
+    legacy_normal: list[str] = []
     scan_cursor = 0
     restored_partial_rows: list[dict[str, Any]] = []
     if q:
@@ -3331,6 +3385,8 @@ async def run_item_base_market_refresh_job(
             base_count=len(scan_bases),
         )
         if scan_checkpoint:
+            cooldowns = scan_checkpoint["cooldowns"]
+            legacy_normal = scan_checkpoint["legacy_normal"]
             restored_partial_rows = list(scan_checkpoint["partial_rows"])
             if restored_partial_rows:
                 previous_rows = _merge_item_base_market_scan_rows(previous_rows, restored_partial_rows)
@@ -3347,8 +3403,15 @@ async def run_item_base_market_refresh_job(
         else:
             scan_cursor = int((scan_checkpoint or {}).get("cursor", ITEM_BASE_MARKET_SCAN_CURSORS.get(scan_cursor_key, 0))) % max(1, len(scan_bases))
             ITEM_BASE_MARKET_SCAN_CURSORS[scan_cursor_key] = scan_cursor
-            priority_bases = _item_base_market_priority_bases(scan_bases, previous_rows, target=target)
+            eligible = [base for base in scan_bases if base.get("id") not in cooldowns]
+            priority_bases = _item_base_market_priority_bases(eligible, previous_rows, target=target)
             deprioritized_keys = _item_base_market_low_priority_base_keys(previous_rows, target=target)
+            deprioritized_keys.update(cooldowns)
+            if legacy_normal:
+                visited = set(legacy_normal)
+                if any(base.get("id") not in visited and not (_base_market_base_keys(base) & deprioritized_keys) for base in eligible):
+                    deprioritized_keys.update(visited)
+                legacy_normal = []
             selected_bases, scan_start, scan_next, priority_recheck_count, normal_scan_count = _item_base_market_scan_batch(
                 scan_bases,
                 scan_cursor_key,
@@ -3369,6 +3432,7 @@ async def run_item_base_market_refresh_job(
                 cursor=scan_cursor,
                 pending=pending_scan,
                 partial_rows=restored_partial_rows,
+                cooldowns=cooldowns,
             )
     errors = list(catalog.get("errors") or [])
     job["base_total"] = len(selected_bases)
@@ -3380,18 +3444,22 @@ async def run_item_base_market_refresh_job(
     job["fast_scan_limit"] = _item_base_market_fast_scan_limit(scan_bases) if not q else None
     job["total"] = len(bases) if not q else None
 
-    _, rates = await _currency_rates_for_target(league, target, status="any")
+    rates = {}
+    if selected_bases:
+        _, rates = await _currency_rates_for_target(league, target, status="any")
     if not _item_base_market_job_is_owner(key, job, owner_token):
         return _cache_copy(job.get("result") or {})
-    recent_demand_by_id = _item_base_market_recent_demand_map(
-        league=league,
-        target=target,
-        status=status,
-        item_ids={
-            str(_base_market_row_from_base(base, min_ilvl=min_ilvl).get("id") or "")
-            for base in selected_bases
-        },
-    )
+    recent_demand_by_id = {}
+    if selected_bases:
+        recent_demand_by_id = _item_base_market_recent_demand_map(
+            league=league,
+            target=target,
+            status=status,
+            item_ids={
+                str(_base_market_row_from_base(base, min_ilvl=min_ilvl).get("id") or "")
+                for base in selected_bases
+            },
+        )
 
     rows: list[dict[str, Any]] = []
     exact_query_ids: list[str] = []
@@ -3498,9 +3566,11 @@ async def run_item_base_market_refresh_job(
             pending=pending_scan,
             retry_at=retry_at,
             partial_rows=checkpoint_partial_rows,
+            cooldowns=cooldowns,
+            legacy_normal=legacy_normal,
         )
 
-    def complete_scanned_base(base: dict[str, Any]) -> None:
+    def finish_scan_attempt(base: dict[str, Any], retry_at: float | None = None) -> None:
         nonlocal scan_cursor
         if q or scan_cursor_key is None:
             return
@@ -3509,26 +3579,26 @@ async def run_item_base_market_refresh_job(
         if descriptor_index is None:
             return
         descriptor = pending_scan.pop(descriptor_index)
-        if not descriptor["priority"] and base_id in scan_base_indices:
+        if not descriptor.get("deferred") and not descriptor["priority"] and base_id in scan_base_indices:
             scan_cursor = (scan_base_indices[base_id] + 1) % max(1, len(scan_bases))
-        save_scan_checkpoint()
-
-    def defer_rate_limited_base(base: dict[str, Any], retry_at: float) -> None:
-        if q:
-            return
-        base_id = str(base.get("id") or "")
-        descriptor_index = next((i for i, item in enumerate(pending_scan) if item["id"] == base_id), None)
-        if descriptor_index is not None:
-            pending_scan.append(pending_scan.pop(descriptor_index))
+        if retry_at is not None:
+            if descriptor.get("deferred"):
+                cooldowns[base_id] = retry_at + ITEM_BASE_MARKET_FAILURE_COOLDOWN
+            else:
+                # Одна повторная попытка в хвосте партии, без отката курсора.
+                pending_scan.append({**descriptor, "deferred": True})
         save_scan_checkpoint(retry_at=retry_at)
 
     publish_result()
     base_index = 0
     attempts = 0
+    job["attempted_base_ids"] = []
+    job["timeout_count"] = 0
     while base_index < len(selected_bases):
         if not _item_base_market_job_is_owner(key, job, owner_token):
             return _cache_copy(job.get("result") or {})
         base = selected_bases[base_index]
+        base_id = str(base.get("id") or "")
         query_type = str(_base_market_row_from_base(base, min_ilvl=min_ilvl).get("query_type") or "").strip()
         if not query_type:
             rows.append(
@@ -3543,15 +3613,17 @@ async def run_item_base_market_refresh_job(
             )
             base_index += 1
             job["processed_count"] = base_index
-            complete_scanned_base(base)
+            finish_scan_attempt(base)
             job["updated_ts"] = time.time()
             publish_result()
             continue
+        job["attempted_base_ids"].append(base_id)
         try:
             market_search = await _post_search(
                 league,
                 _item_base_market_query(query_type, status, min_ilvl=min_ilvl),
                 api_base=ITEM_BASE_MARKET_TRADE2_BASE,
+                rough=not q,
             )
             if not _item_base_market_job_is_owner(key, job, owner_token):
                 return _cache_copy(job.get("result") or {})
@@ -3564,65 +3636,69 @@ async def run_item_base_market_refresh_job(
                 rates,
                 min_ilvl=min_ilvl,
                 fetch_limit=bounded_sample_limit if q else ITEM_BASE_MARKET_ROUGH_SAMPLE_LIMIT,
+                rough=not q,
             )
             if not _item_base_market_job_is_owner(key, job, owner_token):
                 return _cache_copy(job.get("result") or {})
-            retry_after = _retry_after_from_error(row.get("error"))
-            if retry_after is not None:
-                attempts += 1
-                rows.append(row)
-                base_index += 1
-                job["attempts"] = attempts
-                job["status"] = "rate_limited"
-                job["retry_after"] = retry_after
-                job["retry_at"] = time.time() + retry_after
-                defer_rate_limited_base(base, float(job["retry_at"]))
-                job["error"] = str(row.get("error"))
-                job["processed_count"] = base_index
-                if row.get("total") is not None:
-                    job["total"] = row.get("total")
-                job["fetched_count"] = sum(int(item.get("fetched_count") or item.get("raw_count") or 0) for item in rows)
-                job["clean_count"] = sum(int(item.get("clean_count") or item.get("count") or 0) for item in rows)
-                job["updated_ts"] = time.time()
-                result = publish_result()
-                if not q:
-                    persist_priced_result(result)
-                return _cache_copy(result)
         except Exception as exc:
             if not _item_base_market_job_is_owner(key, job, owner_token):
                 return _cache_copy(job.get("result") or {})
-            error_text = str(exc)
-            retry_after = _retry_after_from_error(error_text)
-            error_row = {
+            error_text = str(exc) or type(exc).__name__
+            waiting_before_search = isinstance(exc, Trade2RateLimitWaitError)
+            if waiting_before_search:
+                job["attempted_base_ids"].pop()
+            row = {
                 **_base_market_row_from_base(base, min_ilvl=min_ilvl),
                 **_base_market_stats([], 0),
                 "sample_lots": [],
                 "error": error_text,
+                "waiting_before_search": waiting_before_search,
+                "timed_out": isinstance(exc, (TimeoutError, httpx.TimeoutException)),
                 "total_scope": "exact",
                 "fetched_count": 0,
             }
-            if retry_after is not None:
-                attempts += 1
-                job["attempts"] = attempts
-                job["status"] = "rate_limited"
-                job["retry_after"] = retry_after
-                job["retry_at"] = time.time() + retry_after
-                defer_rate_limited_base(base, float(job["retry_at"]))
-                job["error"] = error_text
-                job["processed_count"] = base_index + 1
-                job["updated_ts"] = time.time()
-                result = publish_result([error_row])
-                if not q:
-                    persist_priced_result(result)
-                return _cache_copy(result)
-            row = error_row
+
+        if row.get("timed_out"):
+            job["timeout_count"] += 1
+        retry_after = _retry_after_from_error(row.get("error"))
+        if retry_after is not None:
+            attempts += 1
+            if q:
+                rows.append(row)
+            else:
+                errors.append({"id": base_id, "error": row["error"]})
+            base_index += 1
+            job["attempts"] = attempts
+            job["status"] = "rate_limited"
+            job["retry_after"] = retry_after
+            job["retry_at"] = time.time() + retry_after
+            if row.get("waiting_before_search"):
+                save_scan_checkpoint(retry_at=job["retry_at"])
+            else:
+                finish_scan_attempt(base, job["retry_at"])
+            job["error"] = str(row.get("error"))
+            job["processed_count"] = base_index
+            if row.get("total") is not None:
+                job["total"] = row.get("total")
+            job["fetched_count"] = sum(int(item.get("fetched_count") or item.get("raw_count") or 0) for item in rows)
+            job["clean_count"] = sum(int(item.get("clean_count") or item.get("count") or 0) for item in rows)
+            job["updated_ts"] = time.time()
+            result = publish_result()
+            if not q:
+                persist_priced_result(result)
+            return _cache_copy(result)
 
         attempts = 0
         job["attempts"] = max(int(job.get("attempts") or 0), 1)
-        rows.append(row)
         base_index += 1
         job["processed_count"] = base_index
-        complete_scanned_base(base)
+        if row.get("error") and not q:
+            if base_id:
+                cooldowns[base_id] = time.time() + ITEM_BASE_MARKET_FAILURE_COOLDOWN
+            errors.append({"id": base_id, "error": row["error"]})
+        else:
+            rows.append(row)
+        finish_scan_attempt(base)
         if q and row.get("total") is not None:
             job["total"] = row.get("total")
         job["fetched_count"] = sum(int(item.get("fetched_count") or item.get("raw_count") or 0) for item in rows)

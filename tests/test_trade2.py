@@ -1794,14 +1794,14 @@ def test_item_base_market_text_filter_uses_exact_base_search(monkeypatch):
     async def fake_rates(**kwargs):
         return {"rows": [{"id": "transmutation", "median": 0.005}]}
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         calls["search"] += 1
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         assert query["type"] == "Pearl Ring"
         assert query["filters"]["trade_filters"]["filters"]["sale_type"]["option"] == "priced"
         return {"id": "exact-query", "total": 100, "result": ["lot1"]}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         calls["fetch"] += 1
         assert fetch_limit == trade2.ITEM_BASE_MARKET_DEFAULT_SAMPLE_LIMIT
         assert fetch_limit == 100
@@ -1866,11 +1866,11 @@ def test_item_base_market_background_job_collects_limited_exact_sample(monkeypat
     async def fake_rates(**kwargs):
         return {"rows": [{"id": "regal", "median": 0.17}]}
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         return {"id": "exact-query", "total": 9484, "result": ["item1"]}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         calls["exact"] += 1
         assert fetch_limit == 100
         row = trade2._base_market_row_from_base(base, min_ilvl=min_ilvl)
@@ -1974,14 +1974,14 @@ def test_item_base_market_blank_refresh_scans_catalog_in_rough_batches(monkeypat
     async def fake_rates(**kwargs):
         return {"rows": [{"id": "regal", "median": 0.25}]}
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         calls["search"] += 1
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         assert query["filters"]["trade_filters"]["filters"]["sale_type"]["option"] == "priced"
         searched_types.append(query["type"])
         return {"id": f"rough-query-{calls['search']}", "total": 5000, "result": [f"lot-{calls['search']}"]}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         calls["fetch"] += 1
         assert fetch_limit == trade2.ITEM_BASE_MARKET_ROUGH_SAMPLE_LIMIT
         row = trade2._base_market_row_from_base(base, min_ilvl=min_ilvl)
@@ -2073,7 +2073,7 @@ def test_item_base_market_job_treats_generic_429_as_rate_limited(monkeypatch):
             ],
         }
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         raise RuntimeError("Client error '429 Too Many Requests'")
 
@@ -2150,11 +2150,11 @@ def test_item_base_market_fetch_rate_limit_preserves_search_total(monkeypatch):
             ],
         }
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         return {"id": "search-id", "total": 3423, "result": ["a", "b"]}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         row = trade2._base_market_row_from_base(base, min_ilvl=min_ilvl)
         return {
             **row,
@@ -2246,11 +2246,11 @@ def test_item_base_market_rate_limit_persists_partial_rough_rows(monkeypatch):
             ],
         }
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         return {"id": f"search-{len(captured_history)}", "total": 10, "result": ["a"]}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         row = trade2._base_market_row_from_base(base, min_ilvl=min_ilvl)
         if row["id"] == "base:gold-ring":
             lot = {"price_amount": 1.5, "price_currency": "exalted", "price_target": 1.5}
@@ -2731,11 +2731,11 @@ def test_item_base_market_exact_refresh_hides_zero_result_base(monkeypatch):
             "errors": [],
         }
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         assert api_base == trade2.ITEM_BASE_MARKET_TRADE2_BASE
         return {"id": "search-id", "total": 0, "result": []}
 
-    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch_from_search(base, market_search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         row = trade2._base_market_row_from_base(base, min_ilvl=min_ilvl)
         return {
             **row,

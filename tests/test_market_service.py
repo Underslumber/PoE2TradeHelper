@@ -101,11 +101,11 @@ def test_market_snapshot_service_default_categories_skip_heavy_trade2_scans():
 def test_market_service_uses_one_item_base_collection_route_when_dedicated_enabled(monkeypatch):
     import app.market_service as market_service_module
 
-    async def run_service(*, dedicated_enabled):
+    async def run_service(*, dedicated_enabled, categories=("ItemBases",)):
         calls = []
         service = MarketSnapshotService(
             MarketSnapshotServiceSettings(
-                categories=["ItemBases"],
+                categories=list(categories) if categories is not None else None,
                 item_base_market_enabled=dedicated_enabled,
                 pause_seconds=0,
                 funpay_rub_enabled=False,
@@ -120,7 +120,7 @@ def test_market_service_uses_one_item_base_collection_route_when_dedicated_enabl
             service.current_league = "Runes of Aldur"
 
         async def fake_collect(**kwargs):
-            calls.append(("generic", kwargs["categories"]))
+            calls.append(("generic", kwargs["categories"], kwargs.get("excluded_categories")))
             service._stop_event.set()
             return {
                 "created_ts": 1000.0,
@@ -148,9 +148,17 @@ def test_market_service_uses_one_item_base_collection_route_when_dedicated_enabl
     assert dedicated_service.last_summary["item_base_market"]["category"] == "ItemBases"
 
     generic_service, generic_calls = asyncio.run(run_service(dedicated_enabled=False))
-    assert generic_calls == [("generic", ["ItemBases"])]
+    assert generic_calls == [("generic", ["ItemBases"], None)]
     assert generic_service.last_summary["jobs_total"] == 1
     assert "item_base_market" not in generic_service.last_summary
+
+    auto_service, auto_calls = asyncio.run(run_service(dedicated_enabled=True, categories=None))
+    assert auto_calls == [
+        ("generic", None, {"ItemBases"}),
+        ("dedicated", None),
+    ]
+    assert auto_service.last_summary["jobs_total"] == 1
+    assert auto_service.last_summary["item_base_market"]["category"] == "ItemBases"
 
 
 def test_market_snapshot_service_collects_item_base_market_micro_batch(monkeypatch):

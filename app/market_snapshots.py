@@ -74,6 +74,7 @@ async def build_market_snapshot_jobs(
     categories: list[str] | None = None,
     include_unsupported: bool = True,
     currency_targets: list[str] | None = None,
+    excluded_categories: set[str] | None = None,
 ) -> list[SnapshotJob]:
     try:
         static = await get_trade_static()
@@ -120,6 +121,8 @@ async def build_market_snapshot_jobs(
             continue
         seen.add(key)
         jobs.append(SnapshotJob(league=league, category="Currency", target=extra_target, status=status))
+    if excluded_categories:
+        jobs = [job for job in jobs if job.category not in excluded_categories]
     return jobs
 
 
@@ -131,6 +134,7 @@ async def collect_market_snapshots(
     categories: list[str] | None = None,
     include_unsupported: bool = True,
     currency_targets: list[str] | None = None,
+    excluded_categories: set[str] | None = None,
     pause_seconds: float = DEFAULT_RATE_LIMIT_DELAY,
     force_refresh: bool = True,
 ) -> dict[str, Any]:
@@ -141,6 +145,7 @@ async def collect_market_snapshots(
         categories=categories,
         include_unsupported=include_unsupported,
         currency_targets=currency_targets,
+        excluded_categories=excluded_categories,
     )
     started_ts = time.time()
     results: list[dict[str, Any]] = []

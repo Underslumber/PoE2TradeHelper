@@ -115,6 +115,25 @@ def test_build_market_snapshot_jobs_keeps_item_bases_when_static_fails(monkeypat
     assert [(job.category, job.target, job.status) for job in jobs] == [("ItemBases", "exalted", "any")]
 
 
+def test_build_market_snapshot_jobs_can_exclude_auto_detected_categories(monkeypatch):
+    async def fake_static():
+        return {
+            "Currency": [{"id": "exalted"}],
+            "Waystones": [{"id": "waystone"}],
+        }
+
+    monkeypatch.setattr(market_snapshots, "get_trade_static", fake_static)
+
+    jobs = asyncio.run(
+        market_snapshots.build_market_snapshot_jobs(
+            league="Fate",
+            excluded_categories={"ItemBases"},
+        )
+    )
+
+    assert [job.category for job in jobs] == ["Currency", "Waystones", "Currency", "Currency"]
+
+
 def test_collect_market_snapshots_continues_after_category_error(monkeypatch):
     async def fake_jobs(**kwargs):
         return [

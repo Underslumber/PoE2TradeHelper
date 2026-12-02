@@ -130,8 +130,10 @@ def test_outbound_httpx_client_marks_failed_proxy(monkeypatch):
     assert outbound_proxy_url() == "http://127.0.0.1:7895"
 
 
-def test_outbound_httpx_client_retries_request_on_next_proxy(monkeypatch):
+@pytest.mark.parametrize("single_attempt", [False, True])
+def test_outbound_httpx_client_retries_request_on_next_proxy(monkeypatch, single_attempt):
     calls = []
+    monkeypatch.setattr(http_client, "_proxy_config_key_by_group", {})
 
     class FlakyAsyncClient:
         def __init__(self, **kwargs):
@@ -152,12 +154,18 @@ def test_outbound_httpx_client_retries_request_on_next_proxy(monkeypatch):
             return httpx.Response(200)
 
     async def use_client():
-        async with outbound_httpx_client(timeout=30) as client:
+        async with outbound_httpx_client(timeout=30, single_attempt=single_attempt) as client:
             return await client.get("https://example.test/data")
 
     monkeypatch.setenv("OUTBOUND_PROXY_URLS", "http://127.0.0.1:7896, http://127.0.0.1:7897")
     monkeypatch.setattr(http_client.httpx, "AsyncClient", FlakyAsyncClient)
 
+    if single_attempt:
+        with pytest.raises(httpx.ConnectError):
+            asyncio.run(use_client())
+        assert [call[1] for call in calls if call[0] == "get"] == ["http://127.0.0.1:7896"]
+        assert outbound_proxy_url() == "http://127.0.0.1:7897"
+        return
     response = asyncio.run(use_client())
 
     assert response.status_code == 200

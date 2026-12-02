@@ -9,10 +9,14 @@ from pathlib import Path
 import pytest
 
 from app import trade2
+from app.trade import rate_limit
 
 
 @pytest.fixture
 def isolated_scan(monkeypatch):
+    monkeypatch.setattr(rate_limit, "BACKGROUND_INITIAL_DELAY_SECONDS", 0)
+    monkeypatch.setattr(rate_limit, "BACKGROUND_DEFAULT_INTERVAL_SECONDS", 0)
+    rate_limit.reset_trade2_rate_limit_state()
     trade2.ITEM_BASE_MARKET_CACHE.clear()
     trade2.ITEM_BASE_MARKET_JOBS.clear()
     trade2.ITEM_BASE_MARKET_SCAN_CURSORS.clear()
@@ -54,6 +58,7 @@ def isolated_scan(monkeypatch):
         lambda *args, **kwargs: asyncio.sleep(0, result=({"rows": []}, {"exalted": 1.0})),
     )
     yield cache_path
+    rate_limit.reset_trade2_rate_limit_state()
     if cache_path.exists():
         cache_path.unlink()
     cache_dir.rmdir()
@@ -115,10 +120,10 @@ def test_rough_scan_resumes_pending_bases_after_rate_limit(isolated_scan, monkey
     attempted = []
     rate_limited_once = {"base:B"}
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         return {"id": "search", "total": 1, "result": ["listing"]}
 
-    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         attempted.append(base["id"])
         if base["id"] in rate_limited_once:
             rate_limited_once.remove(base["id"])
@@ -184,7 +189,129 @@ def test_rough_scan_resumes_pending_bases_after_rate_limit(isolated_scan, monkey
     assert len(priority_calls) == 1  # При возобновлении pending повторная приоритизация не нужна.
     saved = trade2.SQLiteCacheManager.get(checkpoint_key)
     assert saved["pending"] == []
-    assert saved["cursor"] == 2
+    assert saved["cursor"] == 0  # После C очередь завершила круг. Повтор B не откатывает курсор.
+
+
+def test_slow_base_does_not_hold_next_base_or_retry_after_restart(isolated_scan, monkeypatch):
+    league = "PoE2 - Slow base"
+    catalog = _bases("A", "B")
+    monkeypatch.setattr(trade2, "get_item_base_catalog", lambda **kwargs: asyncio.sleep(0, result=catalog))
+    monkeypatch.setattr(trade2, "DEFAULT_RATE_LIMIT_DELAY", 0)
+    monkeypatch.setattr(trade2, "ITEM_BASE_MARKET_ROUGH_REQUEST_TIMEOUT", 0.05)
+    attempted = []
+
+    async def post(self, url, *, json):
+        query = json["query"]
+        attempted.append(query["type"])
+        if query["type"] == "A":
+            await asyncio.Event().wait()
+        return trade2.httpx.Response(200, json={"id": "search", "result": ["listing"]}, request=trade2.httpx.Request("POST", url))
+
+    async def fetch(base, search, *args, **kwargs):
+        return _priced_row(base, search)
+
+    monkeypatch.setattr(trade2.httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(trade2, "_fetch_item_base_market_row_from_search", fetch)
+    params = dict(league=league, target="exalted", status="securable", q="")
+    key = trade2._item_base_market_scan_checkpoint_key(trade2._item_base_market_scan_cursor_key(league, "exalted", "securable", 78))
+    old = _priced_row(catalog["bases"][0], {"id": "old"}) | {
+        "low": 20, "best": 20, "best_native": {"amount": 20, "currency": "exalted"}, "stored_created_ts": 123,
+    }
+    trade2._save_item_base_market_scan_checkpoint(
+        trade2._item_base_market_scan_cursor_key(league, "exalted", "securable", 78),
+        fingerprint=trade2._item_base_market_scan_catalog_fingerprint(catalog["bases"]),
+        cursor=0, pending=[{"id": "base:A", "priority": True}, {"id": "base:B", "priority": False}], partial_rows=[old],
+    )
+    first_job, first = trade2.start_item_base_market_refresh_job(**params)
+    result = asyncio.run(asyncio.wait_for(first, timeout=2))
+    assert attempted == ["A", "B"]
+    assert first_job["attempted_base_ids"] == ["base:A", "base:B"]
+    assert first_job["timeout_count"] == 1
+    assert result["errors"] == [{"id": "base:A", "error": "TimeoutError"}]
+    assert {row["id"] for row in result["rows"]} == {"base:A", "base:B"}
+    assert next(row for row in result["rows"] if row["id"] == "base:A")["stored_created_ts"] == 123
+    assert trade2.SQLiteCacheManager.get(key)["cooldowns"]["base:A"] > time.time()
+    trade2.ITEM_BASE_MARKET_JOBS.clear()
+    trade2.ITEM_BASE_MARKET_SCAN_CURSORS.clear()
+    trade2.ITEM_BASE_MARKET_CACHE.clear()
+    _, resumed = trade2.start_item_base_market_refresh_job(**params)
+    asyncio.run(resumed)
+    assert attempted == ["A", "B"]
+    saved = trade2.SQLiteCacheManager.get(key)
+    saved["cooldowns"]["base:A"] = time.time() - 1
+    trade2.SQLiteCacheManager.set(key, saved, trade2.ITEM_BASE_MARKET_SCAN_CHECKPOINT_TTL)
+    _, later = trade2.start_item_base_market_refresh_job(**params)
+    asyncio.run(later)
+    assert attempted == ["A", "B", "A"]
+
+
+@pytest.mark.parametrize("limited_stage", ["search", "fetch"])
+def test_repeated_rate_limit_on_last_pending_base_releases_batch(isolated_scan, monkeypatch, limited_stage):
+    catalog = _bases("A", "B")
+    monkeypatch.setattr(trade2, "get_item_base_catalog", lambda **kwargs: asyncio.sleep(0, result=catalog))
+    monkeypatch.setattr(trade2, "ITEM_BASE_MARKET_PRIORITY_SCAN_BATCH_SIZE", 1)
+    attempted = []
+
+    async def post(self, url, *, json):
+        name = json["query"]["type"]
+        attempted.append(name)
+        if name == "A" and limited_stage == "search":
+            return trade2.httpx.Response(429, headers={"Retry-After": "1"})
+        return trade2.httpx.Response(200, json={"id": "search", "result": ["listing"] if name == "A" else []},
+                                    request=trade2.httpx.Request("POST", url))
+
+    async def get(self, url, **kwargs):
+        return trade2.httpx.Response(429, headers={"Retry-After": "1"})
+
+    monkeypatch.setattr(trade2.httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(trade2.httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(rate_limit, "_trade2_next_request_ts_by_route", {})
+    params = dict(league="PoE2 - Repeated 429", target="exalted", status="securable", q="")
+    key = trade2._item_base_market_scan_checkpoint_key((params["league"], "exalted", "securable", 78))
+    for expected_pending in (["base:A"], []):
+        _, run = trade2.start_item_base_market_refresh_job(**params)
+        result = asyncio.run(asyncio.wait_for(run, timeout=1))
+        assert result["refresh_job"]["status"] == "rate_limited"
+        assert result["refresh_job"]["retry_after"] >= 1
+        assert limited_stage in result["refresh_job"]["error"]
+        trade2.ITEM_BASE_MARKET_JOBS.clear()
+        assert trade2.start_item_base_market_refresh_job(**params)[1] is None
+        saved = trade2.SQLiteCacheManager.get(key)
+        assert [item["id"] for item in saved["pending"]] == expected_pending
+        saved["retry_at"] = time.time() - 1
+        trade2.SQLiteCacheManager.set(key, saved, trade2.ITEM_BASE_MARKET_SCAN_CHECKPOINT_TTL)
+        trade2.ITEM_BASE_MARKET_JOBS.clear()
+        rate_limit.reset_trade2_rate_limit_state()
+    _, next_batch = trade2.start_item_base_market_refresh_job(**params)
+    assert asyncio.run(next_batch)["refresh_job"]["status"] == "done"
+    assert attempted == ["A", "A", "B"]
+
+
+def test_legacy_rotated_queue_reaches_unvisited_base_after_restart(isolated_scan, monkeypatch):
+    league = "PoE2 - Legacy rotation"
+    catalog = _bases("A", "B", "C", "D", "E", "F")
+    key = trade2._item_base_market_scan_checkpoint_key((league, "exalted", "securable", 78))
+    trade2.SQLiteCacheManager.set(key, {
+        "version": 1, "fingerprint": trade2._item_base_market_scan_catalog_fingerprint(catalog["bases"]),
+        "cursor": 2, "pending": [{"id": "base:" + name, "priority": False} for name in ("C", "D", "E", "B")],
+        "retry_at": None, "partial_rows": [],
+    }, trade2.ITEM_BASE_MARKET_SCAN_CHECKPOINT_TTL)
+    monkeypatch.setattr(trade2, "get_item_base_catalog", lambda **kwargs: asyncio.sleep(0, result=catalog))
+    monkeypatch.setattr(trade2, "DEFAULT_RATE_LIMIT_DELAY", 0)
+    monkeypatch.setattr(trade2, "ITEM_BASE_MARKET_PRIORITY_SCAN_BATCH_SIZE", 1)
+    attempted = []
+
+    async def search(league, query, **kwargs):
+        attempted.append(query["type"])
+        return {"id": "empty", "result": []}
+
+    monkeypatch.setattr(trade2, "_post_search", search)
+    for _ in range(2):
+        trade2.ITEM_BASE_MARKET_JOBS.clear()
+        trade2.ITEM_BASE_MARKET_SCAN_CURSORS.clear()
+        _, run = trade2.start_item_base_market_refresh_job(league=league, target="exalted", status="securable", q="")
+        asyncio.run(run)
+    assert attempted == ["C", "D", "E", "B", "F"]
 
 
 def test_checkpoint_catalog_fingerprint_invalidates_changed_catalog(isolated_scan, monkeypatch):
@@ -201,11 +328,11 @@ def test_checkpoint_catalog_fingerprint_invalidates_changed_catalog(isolated_sca
     monkeypatch.setattr(trade2, "get_item_base_catalog", lambda **kwargs: asyncio.sleep(0, result=_bases("A", "C")))
     searches = []
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         searches.append("called")
         return {"id": "search", "total": 0, "result": []}
 
-    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         return {**trade2._base_market_row_from_base(base), **trade2._base_market_stats([], 0), "sample_lots": []}
 
     monkeypatch.setattr(trade2, "_post_search", fake_search)
@@ -230,10 +357,10 @@ def test_rate_limited_normal_base_rotates_behind_pending_and_keeps_catalog_curso
     monkeypatch.setattr(trade2, "_item_base_market_priority_bases", lambda scan_bases, previous_rows, target: [scan_bases[4]])
     attempted = []
 
-    async def fake_search(league, query, sort=None, api_base=None):
+    async def fake_search(league, query, sort=None, api_base=None, rough=False):
         return {"id": "search", "total": 1, "result": ["listing"]}
 
-    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fake_fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         attempted.append(base["id"])
         if base["id"] == "base:Ring 3":
             row = trade2._base_market_row_from_base(base)
@@ -249,10 +376,10 @@ def test_rate_limited_normal_base_rotates_behind_pending_and_keeps_catalog_curso
 
     checkpoint = trade2.SQLiteCacheManager.get(trade2._item_base_market_scan_checkpoint_key(cursor_key))
     assert attempted == ["base:Ring 4", "base:Ring 3"]
-    assert checkpoint["cursor"] == 3
+    assert checkpoint["cursor"] == 4
     assert checkpoint["pending"] == [
         {"id": "base:Ring 0", "priority": False},
-        {"id": "base:Ring 3", "priority": False},
+        {"id": "base:Ring 3", "priority": False, "deferred": True},
     ]
 
 
@@ -272,7 +399,7 @@ def test_fresh_prices_replace_recovered_partial_rows_during_resume(isolated_scan
     monkeypatch.setattr(
         trade2,
         "_fetch_item_base_market_row_from_search",
-        lambda base, search, target, rates, min_ilvl=None, fetch_limit=None: asyncio.sleep(
+        lambda base, search, target, rates, min_ilvl=None, fetch_limit=None, rough=False: asyncio.sleep(
             0, result=_priced_row(base, search) | {"low": 9.0, "best": 9.0}
         ),
     )
@@ -297,7 +424,7 @@ def test_completed_checkpoint_recovery_does_not_override_next_batch_price(isolat
     monkeypatch.setattr(trade2, "_post_search", lambda *args, **kwargs: asyncio.sleep(0, result={"id": "search", "total": 1, "result": ["listing"]}))
     price = {"low": 2.0, "best": 2.0}
 
-    async def fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None):
+    async def fetch(base, search, target, rates, min_ilvl=None, fetch_limit=None, rough=False):
         row = _priced_row(base, search)
         return {**row, **price}
 
@@ -333,6 +460,7 @@ def test_completed_checkpoint_recovery_does_not_override_next_batch_price(isolat
 
 def test_active_stale_runner_is_not_replaced(isolated_scan, monkeypatch):
     monkeypatch.setattr(trade2, "get_item_base_catalog", lambda **kwargs: asyncio.sleep(0, result=_bases("A")))
+    monkeypatch.setattr(trade2, "_post_search", lambda *args, **kwargs: asyncio.sleep(0, result={"id": "search", "result": []}))
 
     async def scenario():
         key = trade2._item_base_market_job_key("PoE2 - Active", "exalted", "securable", "", 78, 100)
@@ -353,7 +481,7 @@ def test_active_stale_runner_is_not_replaced(isolated_scan, monkeypatch):
         job["updated_ts"] = time.time() - trade2.ITEM_BASE_MARKET_STALE_JOB_SECONDS - 1
         job["created_ts"] = time.time() - trade2.ITEM_BASE_MARKET_JOB_TTL - 1
         same_job, duplicate = trade2.start_item_base_market_refresh_job(
-            league="PoE2 - Active", target="exalted", status="securable", q="", sample_limit=100
+            league="PoE2 - Active", target="exalted", status="securable", q="", sample_limit=101
         )
         assert same_job is job
         assert duplicate is None
