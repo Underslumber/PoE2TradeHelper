@@ -129,7 +129,7 @@ def test_trade2_rate_limit_delay_ignores_non_numeric_retry_after() -> None:
     assert trade2_rate_limit_delay({"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"}) == 0.0
 
 
-def test_trade2_rate_limit_delay_slows_down_when_window_is_nearly_full() -> None:
+def test_trade2_rate_limit_delay_does_not_treat_one_remaining_slot_as_exhausted() -> None:
     delay = trade2_rate_limit_delay(
         {
             "X-Rate-Limit-Rules": "Ip",
@@ -138,7 +138,20 @@ def test_trade2_rate_limit_delay_slows_down_when_window_is_nearly_full() -> None
         }
     )
 
-    assert delay >= 5
+    expected_pacing = min(5, 5 / (20 * rate_limit.BACKGROUND_WINDOW_CAPACITY) * max(1, 19 / (20 * rate_limit.BACKGROUND_WINDOW_CAPACITY)))
+    assert delay == expected_pacing + rate_limit.RATE_LIMIT_SAFETY_SECONDS
+
+
+def test_single_available_slot_without_history_allows_one_conservative_attempt() -> None:
+    delay = rate_limit.trade2_rate_limit_delay(
+        {
+            "X-Rate-Limit-Rules": "Ip",
+            "X-Rate-Limit-Ip": "1:21600:60",
+            "X-Rate-Limit-Ip-State": "0:21600:0",
+        }
+    )
+
+    assert delay == rate_limit.BACKGROUND_DEFAULT_INTERVAL_SECONDS + rate_limit.RATE_LIMIT_SAFETY_SECONDS
 
 
 def test_trade2_rate_limit_delay_uses_active_restriction() -> None:
@@ -158,13 +171,111 @@ def test_trade2_rate_limit_delay_observes_every_rule_window() -> None:
         {
             "X-Rate-Limit-Rules": "Ip,Account",
             "X-Rate-Limit-Ip": "10:5:60,20:10:60",
-            "X-Rate-Limit-Ip-State": "2:5:0,19:10:0",
+            "X-Rate-Limit-Ip-State": "2:5:0,20:10:0",
             "X-Rate-Limit-Account": "1:5:30",
-            "X-Rate-Limit-Account-State": "0:5:0",
+            "X-Rate-Limit-Account-State": "1:5:0",
         }
     )
 
     assert delay >= 10
+
+
+def test_429_prefers_explicit_retry_and_active_restriction_over_window_period() -> None:
+    headers = {
+        "Retry-After": "5",
+        "X-Rate-Limit-Rules": "Ip",
+        "X-Rate-Limit-Ip": "10:21599:21600",
+        "X-Rate-Limit-Ip-State": "10:21599:0",
+    }
+
+    assert rate_limit.trade2_rate_limit_delay(headers, status_code=429) == 5 + rate_limit.RATE_LIMIT_SAFETY_SECONDS
+    headers["X-Rate-Limit-Ip-State"] = "10:21599:21600"
+    assert rate_limit.trade2_rate_limit_delay(headers, status_code=429) == 21600 + rate_limit.RATE_LIMIT_SAFETY_SECONDS
+
+
+def test_429_without_metadata_keeps_a_safe_wait_for_an_exhausted_window() -> None:
+    headers = {
+        "X-Rate-Limit-Rules": "Ip",
+        "X-Rate-Limit-Ip": "10:21599:21600",
+        "X-Rate-Limit-Ip-State": "10:21599:0",
+    }
+
+    assert rate_limit.trade2_rate_limit_delay(headers, status_code=429) >= 21599
+
+
+def test_long_exhausted_window_log_has_numeric_diagnostics_without_request_url(caplog) -> None:
+    class FakeResponse:
+        status_code = 200
+        headers = {
+            "X-Rate-Limit-Rules": "Ip",
+            "X-Rate-Limit-Ip": "10:21599:21600",
+            "X-Rate-Limit-Ip-State": "10:21599:0",
+        }
+
+    async def scenario():
+        async def request():
+            return FakeResponse()
+
+        await trade2_rate_limited_request(request, route_key="proxy-a")
+
+    rate_limit.reset_trade2_rate_limit_state()
+    try:
+        asyncio.run(scenario())
+        message = caplog.text
+        assert '"status":200' in message
+        assert '"max_hits":10.0' in message
+        assert '"hits":10.0' in message
+        assert "quota_exhausted_no_release_history" in message
+        assert "pathofexile" not in message.lower()
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_one_remaining_slot_sets_shared_bounded_route_deadline(background, monkeypatch) -> None:
+    clock = [0.0]
+    request_times = []
+
+    class FirstResponse:
+        status_code = 200
+        headers = {
+            "X-Rate-Limit-Rules": "Ip",
+            "X-Rate-Limit-Ip": "100:21600:60",
+            "X-Rate-Limit-Ip-State": "99:21600:0",
+        }
+
+    class LaterResponse:
+        status_code = 200
+        headers = {}
+
+    async def scenario():
+        responses = [FirstResponse(), LaterResponse()]
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        async def request():
+            request_times.append(clock[0])
+            return responses.pop(0)
+
+        monkeypatch.setattr(rate_limit.asyncio, "sleep", sleep)
+        await trade2_rate_limited_request(request, route_key="shared-route", background=background)
+        with pytest.raises(rate_limit.Trade2PacingWaitError) as exc_info:
+            await trade2_rate_limited_request(request, route_key="shared-route", background=background)
+        assert exc_info.value.http_429_count == 0
+        assert request_times == ([rate_limit.BACKGROUND_INITIAL_DELAY_SECONDS] if background else [0.0])
+
+        clock[0] = rate_limit._trade2_next_request_ts_by_route["shared-route"]
+        await trade2_rate_limited_request(request, route_key="shared-route", background=background)
+
+    monkeypatch.setattr(rate_limit.time, "time", lambda: clock[0])
+    rate_limit.reset_trade2_rate_limit_state()
+    try:
+        asyncio.run(scenario())
+        assert len(request_times) == 2
+        assert request_times[1] >= request_times[0] + 300
+    finally:
+        rate_limit.reset_trade2_rate_limit_state()
 
 
 def test_trade2_rate_limited_request_fails_fast_on_long_wait(monkeypatch) -> None:
@@ -273,6 +384,7 @@ def test_background_slow_window_is_smoothed_without_hard_rate_limit(monkeypatch)
     sleeps = []
 
     class FirstResponse:
+        status_code = 200
         headers = {
             "X-Rate-Limit-Rules": "Ip",
             "X-Rate-Limit-Ip": "10:120:60",

@@ -227,6 +227,8 @@ def test_slow_base_does_not_hold_next_base_or_retry_after_restart(isolated_scan,
     assert attempted == ["A", "B"]
     assert first_job["attempted_base_ids"] == ["base:A", "base:B"]
     assert first_job["timeout_count"] == 1
+    assert first_job["http_429_count"] == 0
+    assert first_job["completed_base_ids"] == first_job["fetched_base_ids"] == ["base:B"]
     assert result["errors"] == [{"id": "base:A", "error": "TimeoutError"}]
     assert {row["id"] for row in result["rows"]} == {"base:A", "base:B"}
     assert next(row for row in result["rows"] if row["id"] == "base:A")["stored_created_ts"] == 123
@@ -269,8 +271,10 @@ def test_repeated_rate_limit_on_last_pending_base_releases_batch(isolated_scan, 
     params = dict(league="PoE2 - Repeated 429", target="exalted", status="securable", q="")
     key = trade2._item_base_market_scan_checkpoint_key((params["league"], "exalted", "securable", 78))
     for expected_pending in (["base:A"], []):
-        _, run = trade2.start_item_base_market_refresh_job(**params)
+        job, run = trade2.start_item_base_market_refresh_job(**params)
         result = asyncio.run(asyncio.wait_for(run, timeout=1))
+        assert job["http_429_count"] == 1
+        assert job["completed_base_ids"] == []
         assert result["refresh_job"]["status"] == "rate_limited"
         assert result["refresh_job"]["retry_after"] >= 1
         assert limited_stage in result["refresh_job"]["error"]

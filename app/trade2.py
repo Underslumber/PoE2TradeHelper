@@ -344,9 +344,13 @@ def _retry_after_wait(response: httpx.Response, context: str, fallback: int = 4)
     return wait
 
 
-def _item_base_rate_limit_error(response: httpx.Response, stage: str) -> RuntimeError:
-    seconds = math.ceil(trade2_rate_limit_delay(response.headers)) or 60
-    return RuntimeError(f"trade2 {stage} rate limited; retry after {seconds}s")
+class ItemBaseHTTP429Error(RuntimeError):
+    """Сервер ответил HTTP 429 на запрос рынка основ."""
+
+
+def _item_base_rate_limit_error(response: httpx.Response, stage: str) -> ItemBaseHTTP429Error:
+    seconds = math.ceil(trade2_rate_limit_delay(response.headers, status_code=429)) or 60
+    return ItemBaseHTTP429Error(f"trade2 {stage} rate limited; retry after {seconds}s")
 
 
 CATEGORY_RU = {
@@ -3158,6 +3162,7 @@ async def _fetch_item_base_market_row_from_search(
             "sample_lots": [],
             "error": str(exc) or type(exc).__name__,
             "timed_out": isinstance(exc, (TimeoutError, httpx.TimeoutException)),
+            "http_429": isinstance(exc, ItemBaseHTTP429Error),
         }
 
     lots = [_normalize_item_listing(item) for item in market_items]
@@ -3593,6 +3598,9 @@ async def run_item_base_market_refresh_job(
     base_index = 0
     attempts = 0
     job["attempted_base_ids"] = []
+    job["completed_base_ids"] = []
+    job["fetched_base_ids"] = []
+    job["http_429_count"] = 0
     job["timeout_count"] = 0
     while base_index < len(selected_bases):
         if not _item_base_market_job_is_owner(key, job, owner_token):
@@ -3653,6 +3661,7 @@ async def run_item_base_market_refresh_job(
                 "sample_lots": [],
                 "error": error_text,
                 "waiting_before_search": waiting_before_search,
+                "http_429": isinstance(exc, ItemBaseHTTP429Error),
                 "timed_out": isinstance(exc, (TimeoutError, httpx.TimeoutException)),
                 "total_scope": "exact",
                 "fetched_count": 0,
@@ -3660,6 +3669,12 @@ async def run_item_base_market_refresh_job(
 
         if row.get("timed_out"):
             job["timeout_count"] += 1
+        if row.get("http_429"):
+            job["http_429_count"] += 1
+        if not row.get("error"):
+            job["completed_base_ids"].append(base_id)
+            if row.get("fetched_count"):
+                job["fetched_base_ids"].append(base_id)
         retry_after = _retry_after_from_error(row.get("error"))
         if retry_after is not None:
             attempts += 1
