@@ -254,8 +254,14 @@ def test_trade_static_uses_bootstrap_fallback_without_error_field(monkeypatch) -
 
     assert payload["fallback"] is True
     assert "error" not in payload
-    assert payload["categories"]["Currency"]
+    currency_ids = {entry["id"] for entry in payload["categories"]["Currency"]}
+    assert {"wisdom", "chance", "vaal", "greater-exalted-orb"} <= currency_ids
+    assert payload["categories"]["Runes"]
+    assert payload["categories"]["Essences"]
+    for entries in payload["categories"].values():
+        assert all(entry["image"].startswith("https://www.pathofexile.com/gen/image/") for entry in entries)
     assert payload["category_meta"][0]["id"] == "Currency"
+    assert all(category["icon"] for category in payload["category_meta"])
 
 
 def test_trade_leagues_uses_bootstrap_fallback_without_error_field(monkeypatch) -> None:

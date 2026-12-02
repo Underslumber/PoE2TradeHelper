@@ -169,37 +169,20 @@ def _category_rates_timeout_payload(
         "recipes": [],
         "errors": [{"source": "trade2/live-refresh", "error": error}],
     }
-FALLBACK_STATIC_CATEGORIES = {
-    "Currency": [
-        {"id": "transmute", "text": "Orb of Transmutation", "text_ru": "Сфера превращения", "image": None},
-        {"id": "aug", "text": "Orb of Augmentation", "text_ru": "Сфера усиления", "image": None},
-        {"id": "alch", "text": "Orb of Alchemy", "text_ru": "Сфера алхимии", "image": None},
-        {"id": "regal", "text": "Regal Orb", "text_ru": "Сфера царей", "image": None},
-        {"id": "chaos", "text": "Chaos Orb", "text_ru": "Сфера хаоса", "image": None},
-        {"id": "exalted", "text": "Exalted Orb", "text_ru": "Сфера возвышения", "image": None},
-        {"id": "divine", "text": "Divine Orb", "text_ru": "Божественная сфера", "image": None},
-        {"id": "annul", "text": "Orb of Annulment", "text_ru": "Сфера отмены", "image": None},
-        {"id": "artificers", "text": "Artificer's Orb", "text_ru": "Сфера астромантии", "image": None},
-        {"id": "lesser-jewellers-orb", "text": "Lesser Jeweller's Orb", "text_ru": "Малая сфера златокузнеца", "image": None},
-        {"id": "greater-jewellers-orb", "text": "Greater Jeweller's Orb", "text_ru": "Большая сфера златокузнеца", "image": None},
-        {"id": "perfect-jewellers-orb", "text": "Perfect Jeweller's Orb", "text_ru": "Совершенная сфера златокузнеца", "image": None},
-    ],
-    "Delirium": [
-        {"id": "diluted-liquid-ire", "text": "Diluted Liquid Ire", "text_ru": "Разбавленный жидкий гнев", "image": None},
-        {"id": "diluted-liquid-guilt", "text": "Diluted Liquid Guilt", "text_ru": "Разбавленная жидкая вина", "image": None},
-        {"id": "diluted-liquid-greed", "text": "Diluted Liquid Greed", "text_ru": "Разбавленная жидкая жадность", "image": None},
-        {"id": "liquid-paranoia", "text": "Liquid Paranoia", "text_ru": "Жидкая паранойя", "image": None},
-        {"id": "liquid-envy", "text": "Liquid Envy", "text_ru": "Жидкая зависть", "image": None},
-        {"id": "liquid-disgust", "text": "Liquid Disgust", "text_ru": "Жидкое отвращение", "image": None},
-        {"id": "liquid-despair", "text": "Liquid Despair", "text_ru": "Жидкое отчаяние", "image": None},
-    ],
-    "Fragments": [
-        {"id": "simulacrum-splinter", "text": "Simulacrum Splinter", "text_ru": "Осколок Симулякра", "image": None},
-        {"id": "simulacrum", "text": "Simulacrum", "text_ru": "Симулякр", "image": None},
-    ],
-    "Essences": [],
-    "Runes": [],
-    "Waystones": [],
+FALLBACK_STATIC_CATEGORIES = json.loads(
+    (Path(__file__).resolve().parents[1] / "resources" / "trade_static_fallback.json").read_text(encoding="utf-8")
+)
+FALLBACK_TRADE_STATIC = {
+    "categories": FALLBACK_STATIC_CATEGORIES,
+    "category_meta": build_category_meta(FALLBACK_STATIC_CATEGORIES),
+}
+# Keep the initial HTML small while preserving the market and signals startup categories.
+BROWSER_STATIC_CATEGORIES = {
+    category: FALLBACK_STATIC_CATEGORIES[category] for category in ("Currency", "Fragments")
+}
+BROWSER_TRADE_STATIC = {
+    "categories": BROWSER_STATIC_CATEGORIES,
+    "category_meta": build_category_meta(BROWSER_STATIC_CATEGORIES),
 }
 # Serializes the AI daily-quota check and slot reservation so concurrent
 # requests cannot both pass a stale remaining-count check.
@@ -1123,7 +1106,9 @@ def _notification_payload(rule: TelegramNotificationRule, db: Session) -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 def live_home(request: Request):
-    return templates.TemplateResponse(request=request, name="live.html")
+    return templates.TemplateResponse(
+        request=request, name="live.html", context={"trade_static_fallback": BROWSER_TRADE_STATIC}
+    )
 
 
 @router.get("/economy", response_class=HTMLResponse)
@@ -1802,8 +1787,7 @@ async def api_trade_static():
         raise RuntimeError("empty trade static data")
     except Exception as exc:
         return {
-            "categories": FALLBACK_STATIC_CATEGORIES,
-            "category_meta": build_category_meta(FALLBACK_STATIC_CATEGORIES),
+            **FALLBACK_TRADE_STATIC,
             "fallback": True,
             "warning": str(exc),
         }
