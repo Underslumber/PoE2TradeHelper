@@ -33,7 +33,6 @@ fi
 "$VENV_DIR/bin/python" -m pip install -r requirements.txt
 "$VENV_DIR/bin/python" -m compileall mcp_server.py app
 "$VENV_DIR/bin/python" -m pytest -q
-"$VENV_DIR/bin/python" -m app.cli funpay-rub-backfill --batch-snapshots 50 || true
 
 CURRENT_COMMIT="$(git rev-parse HEAD)"
 echo "Prepared commit $CURRENT_COMMIT"

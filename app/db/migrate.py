@@ -65,8 +65,6 @@ MARKET_HISTORY_INDEXES = [
 
 
 FUNPAY_RUB_INDEXES = [
-    "CREATE INDEX IF NOT EXISTS ix_funpay_rub_offers_snap_item "
-    "ON funpay_rub_offers (snapshot_id, trade_item_id)",
     "CREATE INDEX IF NOT EXISTS ix_funpay_rub_agg_scope_ts "
     "ON funpay_rub_aggregates (methodology_version, league_key, currency_key, created_ts)",
     "CREATE INDEX IF NOT EXISTS ix_funpay_rub_agg_item_ts "
@@ -131,11 +129,15 @@ def _migrate_market_history_table() -> None:
 
 
 def _migrate_funpay_rub_tables() -> None:
-    if not _table_columns("funpay_rub_offers") or not _table_columns("funpay_rub_aggregates"):
+    if not _table_columns("funpay_rub_aggregates"):
         return
-    with engine.begin() as conn:
-        for statement in FUNPAY_RUB_INDEXES:
-            conn.exec_driver_sql(statement)
+    for statement in FUNPAY_RUB_INDEXES:
+        try:
+            with engine.begin() as conn:
+                conn.exec_driver_sql(statement)
+        except Exception:
+            # Не блокируем запуск приложения при нехватке места/блокировке SQLite на вторичном индексе.
+            continue
 
 
 def _ensure_bootstrap_admin() -> None:
