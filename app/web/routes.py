@@ -15,7 +15,7 @@ from typing import Annotated, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -42,6 +42,7 @@ from app.ai_history import list_ai_analyses
 from app.benchmark import DEFAULT_BASKET_ID, benchmark_price_at, benchmark_snapshot_available_at, is_basket_benchmark, latest_benchmark_price, basket_price_from_snapshot
 from app.config import PUBLIC_API_ORIGIN, PUBLIC_CANONICAL_ORIGIN
 from app.codex_market_analyzer import run_codex_market_analysis
+from app.currency_signals import currency_signals
 from app.currency_cycles import load_currency_cycles
 from app.currency_analyzer import load_currency_trend_context
 from app.db.models import (
@@ -115,6 +116,8 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 REFERENCE_BOOTSTRAP_TIMEOUT_SECONDS = 4.0
 TRADE_CATEGORY_LIVE_TIMEOUT_SECONDS = float(os.environ.get("TRADE_CATEGORY_LIVE_TIMEOUT_SECONDS", "12"))
 FALLBACK_TRADE_LEAGUES = [
+    {"id": "Forbidden Rites", "text": "Forbidden Rites", "realm": "poe2"},
+    {"id": "HC Forbidden Rites", "text": "HC Forbidden Rites", "realm": "poe2"},
     {"id": "Runes of Aldur", "text": "Runes of Aldur", "realm": "poe2"},
     {"id": "HC Runes of Aldur", "text": "HC Runes of Aldur", "realm": "poe2"},
     {"id": "Standard", "text": "Standard", "realm": "poe2"},
@@ -2218,6 +2221,33 @@ def api_trade_item_history(
             limit=limit,
         )
     }
+
+
+@router.get("/reports/position-advice/weekly", response_class=FileResponse)
+async def position_advice_weekly_report():
+    report = Path(__file__).resolve().parents[2] / "reports/2026-12-01/position-advice-v4/weekly.html"
+    return FileResponse(report, media_type="text/html")
+
+
+@router.get("/api/trade/position-advice")
+async def api_position_advice(
+    league: str = Query(..., min_length=1, max_length=100),
+    capital: float = Query(1000, gt=0, le=1e12),
+    spread_pct: float = Query(4, ge=0, lt=100),
+    holding: str = Query("exalted", pattern="^(exalted|divine|chaos)$"),
+):
+    from app.portfolio_market import portfolio_advice
+
+    return await portfolio_advice(league, capital, spread_pct, holding)
+
+
+@router.get("/api/trade/currency-signals")
+async def api_currency_signals(
+    league: str = Query(..., min_length=1, max_length=100),
+    currency_id: str = Query(..., min_length=1, max_length=100),
+    target: str = Query("exalted", pattern="^(exalted|divine|chaos)$"),
+):
+    return await currency_signals(league, currency_id, target)
 
 
 @router.get("/api/trade/currency-analysis")

@@ -1,17 +1,40 @@
 {% extends "base.html" %}
 {% block header_nav %}
 <div class="navbar-actions live-navbar-actions">
+  <button id="cmdk-trigger-btn" class="cmdk-trigger-btn" type="button" aria-haspopup="dialog" aria-controls="cmdk-modal">
+    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M21 21l-6 -6"/></svg>
+    <span data-i18n="cmdkTrigger">Поиск</span>
+    <kbd class="cmdk-kbd" aria-hidden="true">Ctrl+K</kbd>
+  </button>
   <label class="navbar-league-field">
     <span data-i18n="league">Лига</span>
     <select id="live-league" class="form-select form-select-sm"></select>
   </label>
   <div class="navbar-main-tabs" role="tablist" aria-label="Разделы">
-    <button class="main-view-tab nav-view-tab active" type="button" data-main-tab="market" data-i18n="marketTab">Рынок</button>
-    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="signals" data-i18n="signalsTab">Сигналы</button>
-    <button id="ai-nav-tab" class="main-view-tab nav-view-tab d-none" type="button" data-main-tab="ai" data-i18n="aiTab">ИИ</button>
-    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="lots" data-i18n="sellerLotsTab">Предметы</button>
-    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="cabinet" data-i18n="cabinetTab">Кабинет</button>
-    <button id="admin-nav-tab" class="main-view-tab nav-view-tab d-none" type="button" data-main-tab="admin" data-i18n="adminTab">Админка</button>
+    <button class="main-view-tab nav-view-tab active" type="button" data-main-tab="market">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6 -6l4 4l8 -8"/><path d="M14 7l7 0l0 7"/></svg>
+      <span data-i18n="marketTab">Рынок</span>
+    </button>
+    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="signals">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"/></svg>
+      <span data-i18n="signalsTab">Сигналы</span>
+    </button>
+    <button id="ai-nav-tab" class="main-view-tab nav-view-tab d-none" type="button" data-main-tab="ai">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3l5.8 1.9l-5.8 1.9a2 2 0 0 0 -1.3 1.3l-1.9 5.8l-1.9 -5.8a2 2 0 0 0 -1.3 -1.3l-5.8 -1.9l5.8 -1.9a2 2 0 0 0 1.3 -1.3z"/></svg>
+      <span data-i18n="aiTab">ИИ</span>
+    </button>
+    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="lots">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5l0 9l-8 4.5l-8 -4.5l0 -9l8 -4.5"/><path d="M12 12l8 -4.5"/><path d="M12 12l0 9"/><path d="M12 12l-8 -4.5"/></svg>
+      <span data-i18n="sellerLotsTab">Предметы</span>
+    </button>
+    <button class="main-view-tab nav-view-tab" type="button" data-main-tab="cabinet">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0"/><path d="M6 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"/></svg>
+      <span data-i18n="cabinetTab">Кабинет</span>
+    </button>
+    <button id="admin-nav-tab" class="main-view-tab nav-view-tab d-none" type="button" data-main-tab="admin">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3"/></svg>
+      <span data-i18n="adminTab">Админка</span>
+    </button>
   </div>
 </div>
 {% endblock %}
@@ -555,7 +578,16 @@
       </div>
     </section>
 
-    <section id="item-detail-panel" class="item-detail-panel d-none" data-main-view="market">
+    <div id="detail-drawer-backdrop" class="detail-drawer-backdrop d-none" aria-hidden="true"></div>
+    <section id="item-detail-panel" class="item-detail-panel detail-drawer d-none" data-main-view="market" role="dialog" aria-modal="false" aria-labelledby="detail-name">
+      <div id="detail-drawer-handle" class="detail-drawer-handle" aria-hidden="true"><span></span></div>
+      <div class="detail-drawer-topbar">
+        <span class="detail-nav-hint" data-i18n="detailNavHint">Листание: ↑ ↓ · Закрыть: выход</span>
+        <button id="detail-drawer-close" class="detail-drawer-close" type="button" aria-label="Закрыть">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+          <span data-i18n="detailClose">Закрыть</span>
+        </button>
+      </div>
       <div class="detail-header">
         <div class="detail-title">
           <img id="detail-icon" alt="">
@@ -589,20 +621,42 @@
         </div>
       </div>
       <div class="detail-actions">
-        <button id="pin-selected" class="btn btn-outline-light btn-sm" type="button" data-i18n="pinPosition">Закрепить</button>
-        <button id="entry-selected" class="btn btn-primary btn-sm" type="button" data-i18n="markEntry">Отметить вход</button>
+        <button id="pin-selected" class="btn btn-outline-light btn-sm" type="button">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4"/><path d="M9 15l-4.5 4.5"/><path d="M14.5 4l5.5 5.5"/></svg>
+          <span data-i18n="pinPosition">Закрепить</span>
+        </button>
+        <button id="entry-selected" class="btn btn-primary btn-sm" type="button">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></svg>
+          <span data-i18n="markEntry">Отметить вход</span>
+        </button>
         <span id="detail-account-status" class="muted-status"></span>
       </div>
       <div class="detail-chart-toolbar">
         <strong id="detail-chart-title">-</strong>
-        <div class="detail-chart-tabs" role="group" aria-label="Метрика графика">
-          <button class="detail-chart-tab active" type="button" data-detail-chart="price" data-i18n="chartMetricPrice">Цена</button>
-          <button class="detail-chart-tab" type="button" data-detail-chart="demand" data-i18n="chartMetricDemand">Спрос</button>
+        <div class="detail-chart-controls">
+          <div class="detail-chart-tabs" role="group" aria-label="Метрика графика">
+            <button class="detail-chart-tab active" type="button" data-detail-chart="price" data-i18n="chartMetricPrice">Цена</button>
+            <button class="detail-chart-tab" type="button" data-detail-chart="demand" data-i18n="chartMetricDemand">Спрос</button>
+          </div>
+          <div class="detail-chart-style-tabs" role="group" aria-label="Вид графика">
+            <button class="detail-chart-style-tab active" type="button" data-detail-chart-style="candles" data-i18n="chartStyleCandles">Свечи</button>
+            <button class="detail-chart-style-tab" type="button" data-detail-chart-style="area" data-i18n="chartStyleLine">Линия</button>
+          </div>
+          <div class="detail-chart-layers" role="group" aria-label="Слои графика">
+            <button class="detail-chart-layer active" type="button" data-detail-chart-layer="ema" data-i18n="chartLayerEma">Средняя</button>
+            <button class="detail-chart-layer active" type="button" data-detail-chart-layer="levels" data-i18n="chartLayerLevels">Медиана и вход</button>
+            <button class="detail-chart-layer active" type="button" data-detail-chart-layer="volume" data-i18n="chartLayerVolume">Объёмы</button>
+            <button id="detail-chart-reset-zoom" class="detail-chart-reset d-none" type="button" data-i18n="chartResetZoom">Сбросить зум</button>
+          </div>
+          <label class="detail-chart-days-field">
+            <span data-i18n="chartPeriod">Период</span>
+            <select id="detail-chart-days" class="form-select" data-chart-days-select></select>
+          </label>
         </div>
-        <label class="detail-chart-days-field">
-          <span data-i18n="chartPeriod">Период</span>
-          <select id="detail-chart-days" class="form-select" data-chart-days-select></select>
-        </label>
+      </div>
+      <div id="detail-chart-legend" class="detail-chart-legend d-none" aria-live="polite">
+        <div id="detail-chart-ohlcv" class="detail-chart-ohlcv"></div>
+        <span class="detail-chart-hint" data-i18n="chartInteractionHint">Тяните по графику для замера · колесо для зума</span>
       </div>
       <div id="detail-chart" class="detail-chart"></div>
       <div id="detail-note" class="detail-note"></div>
@@ -632,6 +686,41 @@
           </label>
         </div>
       </div>
+      <section class="portfolio-advice-panel" aria-live="polite">
+        <div class="portfolio-advice-heading">
+          <div>
+            <h3 data-i18n="portfolioAdviceTitle">Портфельная рекомендация</h3>
+            <p class="text-secondary" data-i18n="portfolioAdviceHint">Сценарная оценка на основе известных курсов; сделки не выполняются.</p>
+            <p class="text-secondary portfolio-advice-universe" data-i18n="portfolioAdviceUniverse">Рассматриваются божественная сфера и сфера хаоса; сфера возвышения — резерв и единица оценки.</p>
+          </div>
+          <button id="refresh-position-advice" class="btn btn-outline-light btn-sm" type="button" data-i18n="portfolioAdviceRefresh">Пересчитать</button>
+        </div>
+        <div class="portfolio-advice-launch">
+          <a href="/static/launch-21.html" target="_blank" rel="noopener noreferrer" data-i18n="portfolioLaunchTitle">Старт лиги · первые 21 день</a>
+          <p class="text-secondary" data-i18n="portfolioLaunchText">На обеих проверенных лигах ранняя покупка божественных опередила недельные сигналы. Сравните вход сразу, тремя частями и на 7-й день.</p>
+        </div>
+        <div class="portfolio-advice-controls">
+          <label class="form-field"><span data-i18n="portfolioAdviceCapital">Капитал, сферы возвышения</span><input id="position-advice-capital" class="form-control" type="number" min="0" step="1" value="1000"></label>
+          <label class="form-field"><span data-i18n="portfolioAdviceSpread">Полный спред, %</span><input id="position-advice-spread" class="form-control" type="number" min="0" step="0.1" value="4"></label>
+          <label class="form-field"><span data-i18n="portfolioAdviceHolding">Уже на руках</span><select id="position-advice-holding" class="form-select"><option value="exalted" data-i18n="currencyExalted">Сфера возвышения</option><option value="divine" data-i18n="currencyDivine">Божественная сфера</option><option value="chaos" data-i18n="currencyChaos">Сфера хаоса</option></select></label>
+        </div>
+        <div id="position-advice-result"><p class="text-secondary" data-i18n="portfolioAdviceLoading">Загружаю рекомендацию…</p></div>
+        <a class="portfolio-advice-report" href="/reports/position-advice/weekly" target="_blank" rel="noopener noreferrer" data-i18n="portfolioAdviceWeeklyLink">Проверка по неделям на двух лигах</a>
+      </section>
+      <section class="currency-signals-panel" aria-live="polite">
+        <div class="currency-signals-head">
+          <div>
+            <h3 data-i18n="currencySignalsTitle">Торговые сигналы по валюте</h3>
+            <label class="form-field currency-signals-select-field">
+              <span data-i18n="currencySignalsAsset">Актив</span>
+              <select id="currency-signals-id" class="form-control"></select>
+              <small class="text-secondary" data-i18n="currencySignalsFragmentTargetHint">Для фрагментов выберите божественную сферу или другую валюту с прямым обменом.</small>
+            </label>
+          </div>
+          <button id="refresh-currency-signals" class="btn btn-outline-light btn-sm" type="button" data-i18n="currencySignalsRefresh">Пересчитать сигнал</button>
+        </div>
+        <div id="currency-signals-result"><p class="text-secondary" data-i18n="currencySignalsEmpty">Выберите валюту, чтобы посмотреть сигнал.</p></div>
+      </section>
       <div id="advice-list-market"></div>
       <div id="advice-list-buy" class="advice-list"></div>
       <div id="advice-list-sell" class="advice-list d-none"></div>
@@ -664,6 +753,24 @@
     </div>
   </main>
 </div>
+
+<div id="cmdk-modal" class="cmdk-modal d-none" role="dialog" aria-modal="true" aria-label="Быстрый переход">
+  <div class="cmdk-dialog">
+    <div class="cmdk-input-row">
+      <svg class="ui-icon cmdk-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M21 21l-6 -6"/></svg>
+      <input id="cmdk-input" class="cmdk-input" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="cmdkPlaceholder" placeholder="Поиск по всем категориям, разделам и действиям...">
+      <button id="cmdk-close-btn" class="cmdk-esc-btn" type="button" aria-label="Закрыть">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="cmdk-list" class="cmdk-list" role="listbox"></div>
+    <div class="cmdk-footer">
+      <span data-i18n="cmdkHint">↑↓ выбор · ввод открыть · выход закрыть</span>
+    </div>
+  </div>
+</div>
+
+<div id="toast-stack" class="sonner-stack" aria-live="polite" aria-atomic="false"></div>
 {% endblock %}
 {% block scripts %}
 <script>

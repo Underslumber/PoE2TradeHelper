@@ -267,3 +267,53 @@ def test_russian_template_fallback_text_is_readable() -> None:
     assert "Почта" in visible_values
     assert "лоты с ценой выкупа" in visible_values
     assert "структурированный контекст рынка" in visible_values
+
+
+
+def test_live_ui_has_interactive_canvas_chart_and_mini_chart_hover() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_css = (root / "app" / "web" / "static" / "app.css").read_text(encoding="utf-8")
+    template = (root / "app" / "web" / "templates" / "live.html").read_text(encoding="utf-8")
+    i18n_js = (root / "app" / "web" / "static" / "i18n.js").read_text(encoding="utf-8")
+
+    assert 'data-detail-chart-style="candles"' in template
+    assert 'data-detail-chart-style="area"' in template
+    assert 'data-detail-chart-layer="ema"' in template
+    assert 'data-detail-chart-layer="levels"' in template
+    assert 'data-detail-chart-layer="volume"' in template
+    assert 'id="detail-chart-reset-zoom"' in template
+    assert 'id="detail-chart-legend"' in template
+    assert "function buildDetailChartBars" in app_js
+    assert "function openTradeEntryPriceFor" in app_js
+    assert "function bindMiniChartInteractions" in app_js
+    assert "data-mini-chart=" in app_js
+    assert ".detail-chart-canvas" in app_css
+    assert ".advice-chart-tooltip" in app_css
+    assert "chartStyleCandles: 'Свечи'" in i18n_js
+    assert "chartStyleCandles: 'Candles'" in i18n_js
+
+
+
+def test_live_ui_has_cmdk_drawer_and_sonner_toasts() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "app" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_css = (root / "app" / "web" / "static" / "app.css").read_text(encoding="utf-8")
+    template = (root / "app" / "web" / "templates" / "live.html").read_text(encoding="utf-8")
+    i18n_js = (root / "app" / "web" / "static" / "i18n.js").read_text(encoding="utf-8")
+
+    assert 'id="cmdk-trigger-btn"' in template
+    assert 'id="cmdk-modal"' in template
+    assert 'id="detail-drawer-backdrop"' in template
+    assert 'id="detail-drawer-close"' in template
+    assert 'id="toast-stack"' in template
+    assert "function showToast" in app_js
+    assert "function openCmdk" in app_js
+    assert "function closeItemDetail" in app_js
+    assert "function stepSelectedMarketRow" in app_js
+    assert "function selectCategoryById" in app_js
+    assert ".item-detail-panel.detail-drawer" in app_css
+    assert ".sonner-stack" in app_css
+    assert ".cmdk-modal" in app_css
+    assert "cmdkGroupItems: 'Позиции рынка'" in i18n_js
+    assert "cmdkGroupItems: 'Market items'" in i18n_js
