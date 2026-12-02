@@ -889,3 +889,47 @@ def test_online_reference_requires_three_identifiable_sellers_and_partial_backfi
             limit=0,
         )
         assert [p["snapshot_id"] for p in pts] == [snap1.id, snap2.id]
+
+
+def test_history_points_caps_raw_fallback_when_many_snapshots_unbackfilled():
+    from app.db.models import FunpayRubAggregate
+
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(bind=engine)
+    offer = {
+        "offer_id": "1-div",
+        "offer_url": "https://funpay.com/chips/offer?id=1-div",
+        "league": "0.5.5 Event League",
+        "league_id": "12906",
+        "currency_name": "Божественные сферы",
+        "side_id": "106",
+        "trade_item_id": "divine",
+        "seller_id": "s1",
+        "seller_name": "s1",
+        "seller_reviews": 10,
+        "seller_online": True,
+        "stock": 100,
+        "rub_per_unit": 0.25,
+    }
+    parsed = {
+        "source_url": "https://funpay.com/chips/209/",
+        "servers": {"12906": "0.5.5 Event League"},
+        "sides": {"106": "Божественные сферы"},
+        "offers": [offer],
+    }
+    with Session(engine) as db:
+        for i in range(35):
+            save_funpay_rub_snapshot(db, parsed, created_ts=1_700_000_000.0 + i * 3600)
+        # Удаляем все агрегаты — имитируем сервер до завершения backfill
+        db.query(FunpayRubAggregate).delete()
+        db.commit()
+
+        pts = funpay_market._history_points(
+            db,
+            league="Forbidden Rites",
+            trade_item_id="divine",
+            since_ts=0.0,
+            limit=0,
+        )
+        # Живой запрос ограничен MAX_RAW_FALLBACK_SNAPSHOTS, не сканируя тысячи старых raw-снимков
+        assert len(pts) == funpay_market.MAX_RAW_FALLBACK_SNAPSHOTS

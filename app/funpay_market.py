@@ -91,6 +91,8 @@ SELLER_ID_RE = re.compile(r"/users/(\d+)/?")
 # Ограничиваем вес одного лота и фильтруем явно фиктивные остатки при расчёте суммарного запаса.
 MAX_STOCK_WEIGHT = 100_000.0
 FAKE_STOCK_THRESHOLD = 950_000.0
+MAX_RAW_FALLBACK_SNAPSHOTS = 24
+BACKGROUND_BACKFILL_BATCH = 25
 HTML_VOID_TAGS = frozenset(
     {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 )
@@ -817,37 +819,52 @@ def _actual_group_counts_from_aggregates(
 def _incomplete_snapshot_rows(
     db: Session,
     methodology_version: str,
+    *,
+    verify_groups: bool = False,
 ) -> list[tuple[str, float, str]]:
-    """Находит снимки с отсутствующими или неполными пред-агрегатами (погрупповая сверка с raw)."""
+    """Находит снимки с отсутствующими или неполными пред-агрегатами (новые сначала, без полного скана raw)."""
     snaps = db.execute(
-        select(FunpayRubSnapshot.id, FunpayRubSnapshot.created_ts, FunpayRubSnapshot.created_at)
+        select(
+            FunpayRubSnapshot.id,
+            FunpayRubSnapshot.created_ts,
+            FunpayRubSnapshot.created_at,
+            FunpayRubSnapshot.offer_count,
+        )
         .where(FunpayRubSnapshot.offer_count > 0)
-        .order_by(FunpayRubSnapshot.created_ts.asc())
+        .order_by(FunpayRubSnapshot.created_ts.desc())
     ).all()
     if not snaps:
         return []
 
-    raw_snap_ids = {
-        str(sid)
-        for sid in db.scalars(
-            select(FunpayRubOffer.snapshot_id).where(FunpayRubOffer.rub_per_unit > 0).distinct()
+    agg_totals = {
+        str(sid): int(total or 0)
+        for sid, total in db.execute(
+            select(FunpayRubAggregate.snapshot_id, func.sum(FunpayRubAggregate.offers))
+            .where(FunpayRubAggregate.methodology_version == methodology_version)
+            .group_by(FunpayRubAggregate.snapshot_id)
         ).all()
     }
-    candidate_snaps = [(str(sid), float(ts), str(ca)) for sid, ts, ca in snaps if str(sid) in raw_snap_ids]
-    if not candidate_snaps:
-        return []
 
     incomplete: list[tuple[str, float, str]] = []
-    for offset in range(0, len(candidate_snaps), 100):
-        chunk = candidate_snaps[offset : offset + 100]
-        chunk_ids = [row[0] for row in chunk]
-        expected_map = _expected_group_counts_from_raw(db, chunk_ids)
-        actual_map = _actual_group_counts_from_aggregates(db, chunk_ids, methodology_version)
-        for row in chunk:
-            sid = row[0]
-            expected = expected_map.get(sid) or {}
-            if expected and actual_map.get(sid) != expected:
-                incomplete.append(row)
+    maybe_complete: list[tuple[str, float, str]] = []
+    for sid, created_ts, created_at, offer_count in snaps:
+        sid_str = str(sid)
+        row = (sid_str, float(created_ts), str(created_at))
+        if agg_totals.get(sid_str, 0) < int(offer_count or 0):
+            incomplete.append(row)
+        elif verify_groups:
+            maybe_complete.append(row)
+
+    if verify_groups and maybe_complete:
+        for offset in range(0, len(maybe_complete), 100):
+            chunk = maybe_complete[offset : offset + 100]
+            chunk_ids = [row[0] for row in chunk]
+            expected_map = _expected_group_counts_from_raw(db, chunk_ids)
+            actual_map = _actual_group_counts_from_aggregates(db, chunk_ids, methodology_version)
+            for row in chunk:
+                expected = expected_map.get(row[0]) or {}
+                if expected and actual_map.get(row[0]) != expected:
+                    incomplete.append(row)
     return incomplete
 
 
@@ -1020,25 +1037,63 @@ def _save_and_build_summary_sync(
     history_days: int,
     started_ts: float,
 ) -> dict[str, Any]:
+    backfill_info = None
     with get_session() as db:
         snapshot = save_funpay_rub_snapshot(db, parsed)
-        context = build_funpay_rub_context(
-            db,
-            snapshot,
-            league=league,
-            target_currency=target_currency,
-            cached=False,
-            history_days=history_days,
-        )
-    focus = context.get("focus") or {}
+        snap_aggs = _snapshot_aggregates(db, snapshot)
+        matched_focus = [
+            agg
+            for agg in snap_aggs
+            if _funpay_league_matches(agg.get("league"), league)
+            and str(agg.get("currency_key") or agg.get("trade_item_id") or "") == target_currency
+        ]
+        matched_focus.sort(key=lambda item: int(item.get("offers") or 0), reverse=True)
+        focus = matched_focus[0] if matched_focus else None
+
+        change_24h_pct = None
+        if focus is not None:
+            league_key = funpay_league_key(league)
+            prev_24h_stmt = (
+                select(FunpayRubAggregate.market_price)
+                .where(
+                    FunpayRubAggregate.methodology_version == FUNPAY_AGGREGATE_METHODOLOGY_VERSION,
+                    FunpayRubAggregate.currency_key == target_currency,
+                    FunpayRubAggregate.created_ts <= float(snapshot.created_ts) - 86400,
+                )
+                .order_by(FunpayRubAggregate.created_ts.desc())
+                .limit(1)
+            )
+            if league_key:
+                prev_24h_stmt = prev_24h_stmt.where(FunpayRubAggregate.league_key == league_key)
+            prev_price = db.scalar(prev_24h_stmt)
+            change_24h_pct = _percent_change(focus.get("market_price"), prev_price)
+
+        # Постепенно и безопасно добираем пред-агрегаты для старых снимков малыми порциями
+        # (новые сначала), не задерживая HTTP-запросы и не требуя ручного запуска backfill.
+        try:
+            backfill_info = backfill_funpay_rub_aggregates(
+                db,
+                batch_snapshots=BACKGROUND_BACKFILL_BATCH,
+                max_snapshots=BACKGROUND_BACKFILL_BATCH,
+            )
+        except Exception:
+            db.rollback()
+
     return {
         "ok": True,
         "created_ts": started_ts,
         "league": league,
         "target_currency": target_currency,
-        "source": context.get("source"),
-        "source_url": context.get("source_url"),
-        "snapshot": context.get("snapshot"),
+        "source": "funpay-public-html",
+        "source_url": snapshot.source_url,
+        "snapshot": {
+            "id": snapshot.id,
+            "created_at": snapshot.created_at,
+            "created_ts": snapshot.created_ts,
+            "offer_count": snapshot.offer_count,
+            "mapped_offer_count": snapshot.mapped_offer_count,
+        },
+        "backfill": backfill_info,
         "focus": {
             "market_price": focus.get("market_price"),
             "online_reference_price": focus.get("online_reference_price"),
@@ -1050,7 +1105,7 @@ def _save_and_build_summary_sync(
             "seller_count": focus.get("seller_count"),
             "online_sellers": focus.get("online_sellers"),
             "online_low_sellers": focus.get("online_low_sellers"),
-            "change_24h_pct": focus.get("change_24h_pct"),
+            "change_24h_pct": change_24h_pct,
         }
         if focus
         else None,
@@ -1338,40 +1393,45 @@ def _history_points(
         if not prev or int(pt.get("offers") or 0) > int(prev.get("offers") or 0):
             deduped[sid] = pt
 
-    # При частичном backfill дополняем ряд только для снимков, у которых нет полного покрытия агрегатами
-    # (не сканируя сырые офферы для полностью агрегированных снимков, где нужной лиги/валюты просто не было).
-    complete_snap_subq = (
-        select(FunpayRubAggregate.snapshot_id)
-        .join(FunpayRubSnapshot, FunpayRubSnapshot.id == FunpayRubAggregate.snapshot_id)
-        .where(FunpayRubAggregate.methodology_version == FUNPAY_AGGREGATE_METHODOLOGY_VERSION)
-        .group_by(FunpayRubAggregate.snapshot_id, FunpayRubSnapshot.offer_count)
-        .having(func.sum(FunpayRubAggregate.offers) >= FunpayRubSnapshot.offer_count)
-    )
-
-    missing_snap_ids = [
-        str(sid)
-        for sid in db.scalars(
-            select(FunpayRubSnapshot.id).where(
-                FunpayRubSnapshot.offer_count > 0,
-                FunpayRubSnapshot.created_ts >= since_ts,
-                FunpayRubSnapshot.id.notin_(complete_snap_subq),
-            )
-        ).all()
-    ]
-    if missing_snap_ids:
-        raw_points = _history_points_from_raw(
-            db,
-            league=league,
-            trade_item_id=trade_item_id,
-            since_ts=since_ts,
-            limit=0,
-            snapshot_ids=missing_snap_ids,
+    # Ограниченный добор из сырых офферов только если пред-агрегатов пока мало (< MAX_RAW_FALLBACK_SNAPSHOTS):
+    # никогда не сканируем сотни/тысячи старых raw-снимков во время живого HTTP-запроса
+    # (остальные старые снимки добираются фоново малыми порциями в _save_and_build_summary_sync / CLI backfill).
+    raw_budget = MAX_RAW_FALLBACK_SNAPSHOTS - len(deduped)
+    if raw_budget > 0:
+        complete_snap_subq = (
+            select(FunpayRubAggregate.snapshot_id)
+            .join(FunpayRubSnapshot, FunpayRubSnapshot.id == FunpayRubAggregate.snapshot_id)
+            .where(FunpayRubAggregate.methodology_version == FUNPAY_AGGREGATE_METHODOLOGY_VERSION)
+            .group_by(FunpayRubAggregate.snapshot_id, FunpayRubSnapshot.offer_count)
+            .having(func.sum(FunpayRubAggregate.offers) >= FunpayRubSnapshot.offer_count)
         )
-        for pt in raw_points:
-            sid = str(pt["snapshot_id"])
-            prev = deduped.get(sid)
-            if not prev or int(pt.get("offers") or 0) > int(prev.get("offers") or 0):
-                deduped[sid] = pt
+        missing_snap_ids = [
+            str(sid)
+            for sid in db.scalars(
+                select(FunpayRubSnapshot.id)
+                .where(
+                    FunpayRubSnapshot.offer_count > 0,
+                    FunpayRubSnapshot.created_ts >= since_ts,
+                    FunpayRubSnapshot.id.notin_(complete_snap_subq),
+                )
+                .order_by(FunpayRubSnapshot.created_ts.desc())
+                .limit(raw_budget)
+            ).all()
+        ]
+        if missing_snap_ids:
+            raw_points = _history_points_from_raw(
+                db,
+                league=league,
+                trade_item_id=trade_item_id,
+                since_ts=since_ts,
+                limit=0,
+                snapshot_ids=missing_snap_ids,
+            )
+            for pt in raw_points:
+                sid = str(pt["snapshot_id"])
+                prev = deduped.get(sid)
+                if not prev or int(pt.get("offers") or 0) > int(prev.get("offers") or 0):
+                    deduped[sid] = pt
 
     ordered = sorted(deduped.values(), key=lambda pt: float(pt.get("created_ts") or 0))
     return ordered[-limit:] if limit > 0 else ordered

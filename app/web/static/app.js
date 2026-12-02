@@ -2926,6 +2926,8 @@ async function loadRubMarket(options = {}) {
   state.rubMarket.isLoading = true;
   state.rubMarket.error = '';
   renderRubMarketPanel();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 25000) : null;
   try {
     const params = new URLSearchParams({
       league: byId('live-league')?.value || '',
@@ -2933,12 +2935,16 @@ async function loadRubMarket(options = {}) {
       refresh: options.refresh ? 'true' : 'false',
       history_days: String(rubMarketHistoryDays()),
     });
-    const data = await fetchAccountJson(`/api/account/funpay-rub?${params.toString()}`);
+    const data = await fetchAccountJson(
+      `/api/account/funpay-rub?${params.toString()}`,
+      controller ? { signal: controller.signal } : {},
+    );
     state.rubMarket.context = data;
     state.rubMarket.loadedKey = key;
   } catch (error) {
-    state.rubMarket.error = error.message || String(error);
+    state.rubMarket.error = error.name === 'AbortError' ? t('accountRequestError') : (error.message || String(error));
   } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
     state.rubMarket.isLoading = false;
     renderRubMarketPanel();
     renderCabinet();
