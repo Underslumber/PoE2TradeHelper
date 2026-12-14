@@ -46,6 +46,7 @@ FUNPAY_LEAGUE_ALIASES = {
 # исключаем их из многодневных рядов динамики и сезонности.
 FUNPAY_PRELAUNCH_CUTOFFS = {
     "return of the ancients": datetime(2026, 5, 29, tzinfo=timezone.utc).timestamp(),
+    "conquerors of wraeclast": datetime(2026, 12, 11, 19, 0, tzinfo=timezone.utc).timestamp(),
 }
 
 FUNPAY_SIDE_TO_TRADE_ID = {

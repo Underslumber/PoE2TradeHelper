@@ -41,6 +41,7 @@ from app.trade2 import get_item_base_market, get_trade_leagues, start_item_base_
 
 KNOWN_LEAGUE_STARTS = {
     "runes of aldur": "2026-05-29T19:00:00+00:00",
+    "conquerors of wraeclast": "2026-12-11T19:00:00+00:00",
 }
 LEAGUE_REFRESH_TIMEOUT_SECONDS = 10.0
 LEAGUE_EXCLUDE_TOKENS = (
@@ -53,6 +54,8 @@ LEAGUE_EXCLUDE_TOKENS = (
 DEFAULT_SERVICE_CATEGORIES = [
     "Currency",
     "Fragments",
+    "Forgemarks",
+    "Verisium",
     "Runes",
     "Expedition",
     "Delirium",

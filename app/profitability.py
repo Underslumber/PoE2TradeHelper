@@ -152,10 +152,18 @@ def combined_execution_quality(*rows: dict[str, Any] | None, snapshot_ts: float 
     }
 
 
+SEVERITY_TITLES = {
+    "signal": ("Сигнал", "Signal"),
+    "weak": ("Слабый сигнал", "Weak signal"),
+    "watch": ("Наблюдать", "Watch"),
+}
+
+
 def executable_severity(base_severity: str, execution: dict[str, Any]) -> str:
     if not execution.get("executable"):
         return "watch"
-    if base_severity == "signal" and execution.get("quality") == "partial":
+    risk_flags = execution.get("risk_flags") or []
+    if base_severity == "signal" and (execution.get("quality") == "partial" or "stale_snapshot" in risk_flags):
         return "weak"
     return base_severity
 
@@ -231,8 +239,12 @@ def enrich_trade_advice(
             result_row = by_id.get(item.get("result"))
             execution = combined_execution_quality(source_row, result_row, snapshot_ts=snapshot_ts)
             updated = dict(item)
+            final_severity = executable_severity(str(item.get("severity") or "watch"), execution)
+            title_ru, title_en = SEVERITY_TITLES.get(final_severity, SEVERITY_TITLES["watch"])
             updated["execution"] = execution
-            updated["severity"] = executable_severity(str(item.get("severity") or "watch"), execution)
+            updated["severity"] = final_severity
+            updated["title_ru"] = title_ru
+            updated["title_en"] = title_en
             updated["executable"] = bool(execution.get("executable"))
             updated["risk_flags"] = execution.get("risk_flags") or []
             enriched.append(updated)

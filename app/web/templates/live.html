@@ -685,7 +685,7 @@
             <button id="advice-tab-active" class="advice-tab" type="button" data-advice-tab="active" data-i18n="activeTrades">Активные товары</button>
             <button id="advice-tab-cross" class="advice-tab" type="button" data-advice-tab="cross" data-i18n="crossCurrency">Кросс-валюта</button>
           </div>
-          <label class="chain-depth-field">
+          <label id="chain-depth-control" class="chain-depth-field d-none">
             <span data-i18n="chainMaxSteps">Длина цепочки</span>
             <select id="chain-max-steps" class="form-select">
               <option value="1">1</option>
@@ -700,9 +700,9 @@
       <div id="advice-list-market"></div>
       <div id="advice-list-buy" class="advice-list"></div>
       <div id="advice-list-sell" class="advice-list d-none"></div>
-      <div id="advice-list-ops" class="advice-list d-none"></div>
+      <div id="advice-list-ops" class="advice-panel-body d-none"></div>
       <div id="advice-list-active" class="d-none"></div>
-      <div id="advice-list-cross" class="advice-list d-none">
+      <div id="advice-list-cross" class="advice-panel-body d-none">
         <p class="text-secondary" data-i18n="crossHint">Циклы обмена из одной валюты в другую и обратно появятся после расчета.</p>
       </div>
       <section class="portfolio-advice-panel" aria-live="polite">

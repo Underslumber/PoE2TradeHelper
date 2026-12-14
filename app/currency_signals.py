@@ -23,11 +23,12 @@ from app.weekly_market import weekly_forecast
 _CACHE = {}
 _CACHE_LIMIT = 96
 _TRIAL_FRAGMENTS = {"deadly-fate", "victorious-fate", "cowardly-fate"}
-_ARCHIVED = {"Fate of the Vaal"}
+_ARCHIVED = {"Fate of the Vaal", "Runes of Aldur", "Forbidden Rites"}
 _START_DATES = {
     "Fate of the Vaal": date(2025, 12, 12),
     "Runes of Aldur": date(2026, 5, 29),
     "Forbidden Rites": date(2026, 9, 4),
+    "Conquerors of Wraeclast": date(2026, 12, 11),
 }
 _END_DATES = {
     "Runes of Aldur": date(2026, 12, 11),

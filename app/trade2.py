@@ -321,6 +321,8 @@ IMPORTANT_STAT_RE = re.compile(
 POE_NINJA_CATEGORY_TYPES = {
     "Currency": "Currency",
     "Fragments": "Fragments",
+    "Forgemarks": "Forgemarks",
+    "Verisium": "Verisium",
     "Abyss": "Abyss",
     "UncutGems": "UncutGems",
     "LineageSupportGems": "LineageSupportGems",
@@ -355,6 +357,9 @@ def _item_base_rate_limit_error(response: httpx.Response, stage: str) -> ItemBas
 
 CATEGORY_RU = {
     "Currency": "Валюта",
+    "Forgemarks": "Знаки кузни и крови",
+    "Verisium": "Веризий",
+    "Vaal": "Ваал",
     "Incursion": "Ваал / Инкурсия",
     "Delirium": "Жидкие эмоции",
     "Breach": "Разлом / Катализаторы",

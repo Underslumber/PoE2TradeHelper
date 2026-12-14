@@ -71,7 +71,7 @@ from app.notifications import (
     telegram_is_configured,
 )
 from app.profitability import build_profitability_snapshot
-from app.recipes import analyze_recipes
+from app.recipes import analyze_recipes, collect_stored_recipe_operations
 from app.trade2 import (
     build_category_meta,
     get_category_rates,
@@ -116,10 +116,8 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 REFERENCE_BOOTSTRAP_TIMEOUT_SECONDS = 4.0
 TRADE_CATEGORY_LIVE_TIMEOUT_SECONDS = float(os.environ.get("TRADE_CATEGORY_LIVE_TIMEOUT_SECONDS", "12"))
 FALLBACK_TRADE_LEAGUES = [
-    {"id": "Forbidden Rites", "text": "Forbidden Rites", "realm": "poe2"},
-    {"id": "HC Forbidden Rites", "text": "HC Forbidden Rites", "realm": "poe2"},
-    {"id": "Runes of Aldur", "text": "Runes of Aldur", "realm": "poe2"},
-    {"id": "HC Runes of Aldur", "text": "HC Runes of Aldur", "realm": "poe2"},
+    {"id": "Conquerors of Wraeclast", "text": "Conquerors of Wraeclast", "realm": "poe2"},
+    {"id": "HC Conquerors of Wraeclast", "text": "HC Conquerors of Wraeclast", "realm": "poe2"},
     {"id": "Standard", "text": "Standard", "realm": "poe2"},
     {"id": "Hardcore", "text": "Hardcore", "realm": "poe2"},
 ]
@@ -1928,10 +1926,22 @@ def api_trade_recipes(
     target: str = Query("exalted"),
     status: str = Query("any", pattern="^(online|any)$"),
 ):
+    if category.strip().lower() == "all":
+        return collect_stored_recipe_operations(
+            league=league,
+            target=target,
+            status=status,
+            reader=read_latest_rates,
+        )
     snapshot = read_latest_rates(league=league, category=category, target=target, status=status)
     if not snapshot:
-        return {"schema_version": "poe2-recipe-analysis/v1", "stored": False, "opportunities": [], "missing": []}
-    payload = analyze_recipes(category, snapshot.get("rows") or [], snapshot.get("target") or target, snapshot_ts=snapshot.get("created_ts"))
+        return {"schema_version": "poe2-recipe-analysis/v1", "stored": False, "opportunities": [], "set_costs": [], "missing": []}
+    existing_recipes = snapshot.get("recipes")
+    payload = (
+        dict(existing_recipes)
+        if isinstance(existing_recipes, dict)
+        else analyze_recipes(category, snapshot.get("rows") or [], snapshot.get("target") or target, snapshot_ts=snapshot.get("created_ts"))
+    )
     payload["stored"] = True
     payload["league"] = snapshot.get("league") or league
     payload["created_ts"] = snapshot.get("created_ts")
@@ -1962,6 +1972,8 @@ async def api_trade_currency_cycles(
     fee_pct: Annotated[float, Query(ge=0, le=0.2)] = 0.003,
     min_volume: Annotated[float, Query(ge=0)] = 1.0,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    near_limit: Annotated[int, Query(ge=0, le=20)] = 6,
+    refresh: bool = Query(False),
 ):
     target_ids = [item.strip() for item in targets.split(",") if item.strip()]
     try:
@@ -1975,6 +1987,8 @@ async def api_trade_currency_cycles(
             fee_pct=fee_pct,
             min_volume=min_volume,
             limit=limit,
+            near_limit=near_limit,
+            force_refresh=refresh,
         )
     except Exception as exc:
         return trade_api_error(exc)

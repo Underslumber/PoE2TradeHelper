@@ -258,9 +258,13 @@ def test_trade_static_uses_bootstrap_fallback_without_error_field(monkeypatch) -
     assert {"wisdom", "chance", "vaal", "greater-exalted-orb"} <= currency_ids
     assert payload["categories"]["Runes"]
     assert payload["categories"]["Essences"]
+    assert payload["categories"]["Forgemarks"]
     for entries in payload["categories"].values():
         assert all(entry["image"].startswith("https://www.pathofexile.com/gen/image/") for entry in entries)
     assert payload["category_meta"][0]["id"] == "Currency"
+    forgemarks_meta = next(item for item in payload["category_meta"] if item["id"] == "Forgemarks")
+    assert forgemarks_meta["label_ru"]
+    assert "Forgemarks" not in forgemarks_meta["label_ru"]
     assert all(category["icon"] for category in payload["category_meta"])
 
 
@@ -274,8 +278,8 @@ def test_trade_leagues_uses_bootstrap_fallback_without_error_field(monkeypatch) 
 
     assert payload["fallback"] is True
     assert "error" not in payload
-    assert payload["leagues"][0]["id"] == "Forbidden Rites"
-    assert "Runes of Aldur" in {league["id"] for league in payload["leagues"]}
+    assert payload["leagues"][0]["id"] == "Conquerors of Wraeclast"
+    assert "HC Conquerors of Wraeclast" in {league["id"] for league in payload["leagues"]}
 
 
 def test_item_base_market_refresh_starts_background_job(monkeypatch) -> None:
@@ -373,3 +377,73 @@ def test_item_base_market_blank_refresh_starts_background_scan(monkeypatch) -> N
 
     assert calls == {"start": 1, "get": 1}
     assert payload["refresh_job"]["status"] == "queued"
+
+
+def test_api_trade_recipes_supports_all_categories_and_reuses_snapshot_recipes(monkeypatch) -> None:
+    analyze_calls = {"count": 0}
+
+    def fail_if_recomputed(*args, **kwargs):
+        analyze_calls["count"] += 1
+        return {"opportunities": [], "set_costs": [], "missing": []}
+
+    def fake_read_latest_rates(**kwargs):
+        if kwargs["category"] == "Breach":
+            return {
+                "created_ts": 1000.0,
+                "league": kwargs["league"],
+                "category": "Breach",
+                "target": kwargs["target"],
+                "rows": [],
+                "recipes": {
+                    "schema_version": "poe2-recipe-analysis/v1",
+                    "category": "Breach",
+                    "target": kwargs["target"],
+                    "opportunities": [{"source": "breach-splinter", "result": "breachstone", "profit": 15, "margin": 0.5}],
+                    "set_costs": [],
+                    "missing": [],
+                },
+            }
+        return None
+
+    monkeypatch.setattr(routes, "read_latest_rates", fake_read_latest_rates)
+    monkeypatch.setattr(routes, "analyze_recipes", fail_if_recomputed)
+
+    single = routes.api_trade_recipes(league="Fate", category="Breach", target="exalted", status="any")
+    assert single["stored"] is True
+    assert single["opportunities"][0]["result"] == "breachstone"
+    assert analyze_calls["count"] == 0
+
+    combined = routes.api_trade_recipes(league="Fate", category="all", target="exalted", status="any")
+    assert combined["stored"] is True
+    assert combined["category"] == "all"
+    assert combined["opportunities"][0]["category"] == "Breach"
+
+
+def test_api_trade_currency_cycles_forwards_refresh_and_near_limit(monkeypatch) -> None:
+    captured = {}
+
+    async def fake_load_currency_cycles(**kwargs):
+        captured.update(kwargs)
+        return {"cycles": [], "near_cycles": [], "edges": [], "cached": False}
+
+    monkeypatch.setattr(routes, "load_currency_cycles", fake_load_currency_cycles)
+
+    payload = asyncio.run(
+        routes.api_trade_currency_cycles(
+            league="Fate",
+            base="exalted",
+            targets="exalted,divine,chaos",
+            status="online",
+            max_steps=3,
+            min_margin=0.001,
+            fee_pct=0.004,
+            min_volume=1.0,
+            limit=30,
+            near_limit=5,
+            refresh=True,
+        )
+    )
+    assert payload["cached"] is False
+    assert captured["force_refresh"] is True
+    assert captured["near_limit"] == 5
+    assert captured["targets"] == ["exalted", "divine", "chaos"]

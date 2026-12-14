@@ -151,10 +151,33 @@ const state = {
   mainView: 'market',
   categorySidebarOpen: false,
   activeAdviceTab: 'market',
+  opsControls: {
+    scope: 'auto',
+    filter: 'profitable',
+    sort: 'rank',
+    allData: null,
+    allKey: '',
+    loadingKey: '',
+    isLoadingAll: false,
+    allError: '',
+    requestId: 0,
+    abortController: null,
+  },
   crossDeals: [],
+  crossNearDeals: [],
   crossDealsMeta: null,
   crossDealsKey: '',
+  crossDealsLoadingKey: '',
+  crossDealsError: '',
   isLoadingCrossDeals: false,
+  crossDealsRequestId: 0,
+  crossDealsAbortController: null,
+  crossControls: {
+    targets: null,
+    feePct: 0.3,
+    status: 'online',
+    preset: 'core',
+  },
   activeTrades: [],
   activeTradesKey: '',
   isLoadingActiveTrades: false,
@@ -263,6 +286,22 @@ const state = {
 };
 
 const preferredTargets = ['exalted', 'divine', 'chaos'];
+const CROSS_LIQUID_CANDIDATES = [
+  'exalted',
+  'divine',
+  'chaos',
+  'annul',
+  'vaal',
+  'chance',
+  'regal',
+  'alchemy',
+  'greater-exalted-orb',
+  'perfect-exalted-orb',
+  'greater-chaos-orb',
+  'perfect-chaos-orb',
+];
+const CROSS_MAX_TARGETS = 8;
+const OPS_RECIPE_CATEGORIES = ['Delirium', 'Breach', 'Fragments', 'Ritual'];
 const CROSS_MIN_VOLUME = 10;
 const SELLER_LOT_AUTO_MARKET_LIMIT = 20;
 const MARKET_SIGNAL_MIN_VOLUME = 10;
@@ -276,10 +315,8 @@ const CURRENCY_SIGNAL_FRAGMENT_IDS = new Set(['deadly-fate', 'victorious-fate', 
 
 function fallbackTradeLeagues() {
   return [
-    { id: 'Forbidden Rites', text: 'Forbidden Rites', realm: 'poe2' },
-    { id: 'HC Forbidden Rites', text: 'HC Forbidden Rites', realm: 'poe2' },
-    { id: 'Runes of Aldur', text: 'Runes of Aldur', realm: 'poe2' },
-    { id: 'HC Runes of Aldur', text: 'HC Runes of Aldur', realm: 'poe2' },
+    { id: 'Conquerors of Wraeclast', text: 'Conquerors of Wraeclast', realm: 'poe2' },
+    { id: 'HC Conquerors of Wraeclast', text: 'HC Conquerors of Wraeclast', realm: 'poe2' },
     { id: 'Standard', text: 'Standard', realm: 'poe2' },
     { id: 'Hardcore', text: 'Hardcore', realm: 'poe2' },
   ];
@@ -2403,6 +2440,7 @@ function signalLeagueName(value) {
     'Fate of the Vaal': 'currencySignalsVaalLeague',
     'Runes of Aldur': 'currencySignalsAldurLeague',
     'Forbidden Rites': 'currencySignalsRitesLeague',
+    'Conquerors of Wraeclast': 'currencySignalsConquerorsLeague',
   };
   return keys[value] ? t(keys[value]) : (state.leagues.find(item => item.id === value)?.text || value || '');
 }
@@ -3497,8 +3535,8 @@ function currencyMarkup(target) {
   if (!target) return '-';
   const icon = currencyIcon(target);
   const label = currencyLabel(target);
-  const code = state.lang === 'ru' ? '' : `<span class="currency-code">(${target})</span>`;
-  return `${icon ? `<img src="${icon}" alt="">` : ''}<span>${label}</span>${code}`;
+  const code = state.lang === 'ru' ? '' : `<span class="currency-code">(${escapeHtml(target)})</span>`;
+  return `${icon ? `<img src="${escapeHtml(icon)}" alt="">` : ''}<span>${escapeHtml(label)}</span>${code}`;
 }
 
 function selectedTarget() {
@@ -3677,9 +3715,6 @@ function selectCategoryById(categoryId, itemIdToOpen = null) {
   const category = state.categoryMeta.find(item => item.id === categoryId) || { id: categoryId, label: categoryId };
   state.selectedCategory = category.id;
   state.selectedItemId = itemIdToOpen || null;
-  state.crossDeals = [];
-  state.crossDealsMeta = null;
-  state.crossDealsKey = '';
   state.activeTrades = [];
   state.activeTradesKey = '';
   state.historyTrends = [];
@@ -5603,12 +5638,15 @@ function findAnyEntry(itemId) {
 }
 
 function adviceEntryName(itemId, preferredName = '') {
-  const normalizedName = String(preferredName || '');
+  const normalizedName = String(preferredName || '').trim();
   const isMissingName = !normalizedName || normalizedName.toLowerCase() === 'none' || normalizedName === itemId;
   if (!itemId) return isMissingName ? '' : normalizedName;
   const entry = findAnyEntry(itemId);
-  if (entry && isMissingName) return entryName(entry);
-  return normalizedName || itemId;
+  if (entry) {
+    const localized = entryName(entry);
+    if (localized && localized !== itemId) return localized;
+  }
+  return isMissingName ? itemId : normalizedName;
 }
 
 function entryIcon(entry) {
@@ -7403,6 +7441,11 @@ function bindMiniChartInteractions() {
     if (!chartEl) return;
     const itemId = chartEl.dataset.miniItemId;
     if (!itemId) return;
+    const itemCategory = chartEl.dataset.miniCategory || '';
+    if (itemCategory && itemCategory !== state.selectedCategory && state.categories[itemCategory]) {
+      selectCategoryById(itemCategory, itemId);
+      return;
+    }
     if (findEntry(itemId)) {
       switchMainView('market');
       openItemDetail(itemId);
@@ -7425,8 +7468,8 @@ function miniSignalChart(values, basisText, currentValue = null, changeValue = n
   const displayCurrent = scaledData[scaledData.length - 1];
   const firstValue = scaledData[0];
   const directionClass = displayCurrent >= firstValue ? 'up' : 'down';
-  const numericChange = Number(changeValue);
-  const change = Number.isFinite(numericChange) ? numericChange : (firstValue ? ((displayCurrent - firstValue) / firstValue) * 100 : null);
+  const hasExplicitChange = changeValue !== null && changeValue !== undefined && changeValue !== '' && Number.isFinite(Number(changeValue));
+  const change = hasExplicitChange ? Number(changeValue) : (firstValue ? ((displayCurrent - firstValue) / firstValue) * 100 : null);
   const changeLabel = options.changeLabel || t('sevenDayChange');
   const min = Math.min(...scaledData);
   const max = Math.max(...scaledData);
@@ -7463,10 +7506,11 @@ function miniSignalChart(values, basisText, currentValue = null, changeValue = n
   };
 
   const itemIdAttr = options.itemId ? ` data-mini-item-id="${escapeHtml(options.itemId)}"` : '';
+  const categoryAttr = options.category ? ` data-mini-category="${escapeHtml(options.category)}"` : '';
   const clickableClass = options.itemId ? ' is-clickable' : '';
 
   return `
-    <aside class="advice-chart ${directionClass}${clickableClass}" data-mini-chart="${escapeHtml(JSON.stringify(payload))}"${itemIdAttr}>
+    <aside class="advice-chart ${directionClass}${clickableClass}" data-mini-chart="${escapeHtml(JSON.stringify(payload))}"${itemIdAttr}${categoryAttr}>
       <div class="mini-chart-canvas-wrap">
         <canvas class="mini-chart-canvas" role="img" aria-label="${escapeHtml(t('priceChartLabel'))}"></canvas>
       </div>
@@ -7477,8 +7521,9 @@ function miniSignalChart(values, basisText, currentValue = null, changeValue = n
 }
 
 function renderAdviceCard(card, contentHtml, chartHtml) {
+  const layoutClass = chartHtml ? 'advice-card-layout' : 'advice-card-layout no-chart';
   card.innerHTML = `
-    <div class="advice-card-layout">
+    <div class="${layoutClass}">
       <div class="advice-card-content">${contentHtml}</div>
       ${chartHtml || ''}
     </div>
@@ -8386,10 +8431,10 @@ function renderRecipeSignal(item) {
   const resultName = adviceEntryName(item.result, rawResultName);
   return `
     <article class="advice-card ${severity}">
-      <div class="advice-card-layout">
+      <div class="advice-card-layout no-chart">
         <div class="advice-card-content">
-          <div class="advice-title-row"><span class="advice-badge">${t('recipeSignal')}</span><strong>${escapeHtml(sourceName || item.source)} → ${escapeHtml(resultName || item.result)}</strong></div>
-          <p>${item.input_count} × ${escapeHtml(sourceName || item.source)} → ${escapeHtml(resultName || item.result)} · ${t('profit')}: ${formatPriceAmount(item.profit)} ${currencyLabel(item.target)} (${formatChange(Number(item.margin || 0) * 100)})</p>
+          <div class="advice-title-row"><span class="advice-badge">${severityBadgeLabel(severity)}</span><strong>${escapeHtml(sourceName || item.source)} → ${escapeHtml(resultName || item.result)}</strong></div>
+          <p>${item.input_count} × ${escapeHtml(sourceName || item.source)} → ${escapeHtml(resultName || item.result)} · ${t('profit')}: ${formatPriceAmount(item.profit)} ${escapeHtml(currencyLabel(item.target))} (${formatChange(Number(item.margin || 0) * 100)})</p>
           <div class="deal-meta">
             <span>${t('executionQuality')}: ${escapeHtml(executionQualityLabel(item.execution?.quality))}</span>
             <span>${t('minVolume')}: ${formatAmount(item.execution?.volume || 0)}</span>
@@ -8409,10 +8454,10 @@ function renderRecipeSetCost(item) {
   });
   return `
     <article class="advice-card watch">
-      <div class="advice-card-layout">
+      <div class="advice-card-layout no-chart">
         <div class="advice-card-content">
           <div class="advice-title-row"><span class="advice-badge">${t('recipeEntrySet')}</span><strong>${escapeHtml(label || item.set_id || '-')}</strong></div>
-          <p>${t('entrySetCost')}: ${formatPriceAmount(item.set_cost)} ${currencyLabel(item.target)} · ${escapeHtml(components.join(' + '))}</p>
+          <p>${t('entrySetCost')}: ${formatPriceAmount(item.set_cost)} ${escapeHtml(currencyLabel(item.target))} · ${escapeHtml(components.join(' + '))}</p>
           <div class="deal-meta">
             <span>${t('executionQuality')}: ${escapeHtml(executionQualityLabel(item.execution?.quality))}</span>
             <span>${t('minVolume')}: ${formatAmount(item.execution?.volume || 0)}</span>
@@ -8731,17 +8776,425 @@ function renderTrendSignalList(list, signals, direction) {
   });
 }
 
-function renderOperationSignals() {
-  const list = byId('advice-list-ops');
-  if (!list) return;
-  const maxSteps = Number(byId('chain-max-steps')?.value || 5);
-  const operations = state.advice.filter(item => Number(item.path_steps || 1) <= maxSteps && Number(item.profit || 0) > 0);
-  if (operations.length) {
-    renderAdviceList(list, operations, t('noAdvice'));
+function severityBadgeLabel(severity) {
+  if (severity === 'signal') return t('signalLabel');
+  if (severity === 'weak') return t('weakSignalLabel');
+  return t('watchLabel');
+}
+
+const RECIPE_CATEGORY_LABELS_RU = {
+  Delirium: 'Делириум',
+  Breach: 'Разлом',
+  Fragments: 'Фрагменты',
+  Ritual: 'Ритуал',
+};
+
+function categoryLabelById(categoryId) {
+  if (!categoryId) return '';
+  const meta = (state.categoryMeta || []).find(item => item.id === categoryId);
+  if (meta) return categoryName(meta);
+  if (state.lang === 'ru' && RECIPE_CATEGORY_LABELS_RU[categoryId]) {
+    return RECIPE_CATEGORY_LABELS_RU[categoryId];
+  }
+  return categoryId;
+}
+
+function snapshotAgeText(ts) {
+  const numeric = Number(ts);
+  if (!Number.isFinite(numeric) || numeric <= 0) return '-';
+  const age = Math.max(0, Date.now() / 1000 - numeric);
+  return formatAgeSeconds(age);
+}
+
+function formatExchangeRatePair(rate, fromId, toId) {
+  const numeric = Number(rate);
+  if (!Number.isFinite(numeric) || numeric <= 0) return '-';
+  if (numeric >= 0.1) {
+    return `1 ${currencyLabel(fromId)} = ${formatPriceAmount(numeric)} ${currencyLabel(toId)}`;
+  }
+  const inverse = 1 / numeric;
+  return `${formatPriceAmount(inverse)} ${currencyLabel(fromId)} = 1 ${currencyLabel(toId)}`;
+}
+
+function opsAllKey() {
+  const league = byId('live-league')?.value || '';
+  const target = selectedTarget();
+  const status = byId('live-status')?.value || 'any';
+  return `${league}|all-recipes|${target}|${status}`;
+}
+
+function currentCategoryHasModeledRecipes(currentData = state.rates[state.selectedCategory] || {}) {
+  const recipes = currentData.recipes || {};
+  if (Number(recipes.known_recipes || 0) > 0 || Number(recipes.known_sets || 0) > 0) return true;
+  if ((recipes.opportunities || []).length > 0 || (recipes.set_costs || []).length > 0) return true;
+  if (OPS_RECIPE_CATEGORIES.includes(state.selectedCategory)) return true;
+  return (state.advice || []).some(item => item && item.kind && item.kind !== 'note');
+}
+
+function opsEffectiveScope(currentData = state.rates[state.selectedCategory] || {}) {
+  const mode = state.opsControls.scope || 'auto';
+  if (mode === 'current' || mode === 'all') return mode;
+  return currentCategoryHasModeledRecipes(currentData) ? 'current' : 'all';
+}
+
+async function loadAllRecipeOperations(force = false) {
+  const key = opsAllKey();
+  const league = byId('live-league')?.value || '';
+  if (!league) return;
+  if (!force && state.opsControls.isLoadingAll && state.opsControls.loadingKey === key) {
     return;
   }
-  list.innerHTML = '';
-  list.innerHTML = `<p class="text-secondary">${t('noMarketChains')}</p>`;
+  if (!force && state.opsControls.allKey === key && state.opsControls.allData && !state.opsControls.allError) {
+    return;
+  }
+  state.opsControls.abortController?.abort();
+  const controller = new AbortController();
+  state.opsControls.abortController = controller;
+  const requestId = ++state.opsControls.requestId;
+  state.opsControls.loadingKey = key;
+  state.opsControls.isLoadingAll = true;
+  state.opsControls.allError = '';
+  if (state.activeAdviceTab === 'ops') renderOperationSignals();
+  try {
+    const params = new URLSearchParams({
+      league,
+      category: 'all',
+      target: selectedTarget(),
+      status: byId('live-status')?.value || 'any',
+    });
+    const response = await fetch(`/api/trade/recipes?${params.toString()}`, { signal: controller.signal });
+    const data = await response.json();
+    if (requestId !== state.opsControls.requestId) return;
+    if (!response.ok || data.error) throw new Error(data.error || t('cacheLoadError'));
+    state.opsControls.allData = data;
+    state.opsControls.allKey = key;
+    state.opsControls.allError = '';
+  } catch (error) {
+    if (error?.name === 'AbortError' || requestId !== state.opsControls.requestId) return;
+    state.opsControls.allError = error.message || String(error);
+  } finally {
+    if (requestId === state.opsControls.requestId) {
+      state.opsControls.isLoadingAll = false;
+      state.opsControls.loadingKey = '';
+      if (state.activeAdviceTab === 'ops') renderOperationSignals();
+    }
+  }
+}
+
+function renderOperationLadder(item) {
+  const steps = Array.isArray(item.chain_steps) ? item.chain_steps : [];
+  if (steps.length < 2) return '';
+  const nodes = steps.map(step => {
+    const rawName = state.lang === 'ru' ? step.name_ru : step.name_en;
+    const label = adviceEntryName(step.id, rawName);
+    const entry = findAnyEntry(step.id);
+    const icon = entryIcon(entry);
+    return `
+      <span class="ops-ladder-node">
+        <span class="ops-ladder-count">${formatAmount(step.count)}×</span>
+        ${icon ? `<img src="${escapeHtml(icon)}" alt="">` : ''}
+        <span>${escapeHtml(label)}</span>
+      </span>
+    `;
+  }).join('<span class="advice-arrow">→</span>');
+  return `
+    <div class="ops-ladder">
+      <span class="ops-ladder-label">${t('opsChainLadder')}</span>
+      <div class="ops-ladder-track">${nodes}</div>
+    </div>
+  `;
+}
+
+function renderOperationCard(item, { showCategory = false, fallbackTs = null } = {}) {
+  const severity = item.severity || 'watch';
+  const rawSourceName = state.lang === 'ru' ? item.source_name_ru : item.source_name_en;
+  const rawResultName = state.lang === 'ru' ? item.result_name_ru : item.result_name_en;
+  const sourceName = adviceEntryName(item.source, rawSourceName);
+  const resultName = adviceEntryName(item.result, rawResultName);
+  const target = item.target || selectedTarget();
+  const targetLabel = escapeHtml(currencyLabel(target));
+  const craftCost = Number(item.craft_cost);
+  const resultValue = Number(item.result_value);
+  const profit = Number(item.profit);
+  const marginPct = Number(item.margin || 0) * 100;
+  const unitCost = Number(item.unit_cost || (Number(item.input_count) > 0 ? craftCost / Number(item.input_count) : 0));
+  const profitClass = profit > 0 ? 'change-up' : profit < 0 ? 'change-down' : '';
+  const kindLabel = item.kind === 'emotion_path' ? t('opsEmotionKind') : t('opsRecipeKind');
+  const categoryChip = showCategory && item.category
+    ? `<span class="ops-chip ops-chip-category">${escapeHtml(categoryLabelById(item.category))}</span>`
+    : '';
+  const stepsCount = Number(item.path_steps || 1);
+  const inputPrefix = Number(item.input_count || 1) > 1 ? `<span class="ops-qty-pill">${formatAmount(item.input_count)}×</span>` : '';
+  const execution = item.execution || {};
+  const riskFlags = (item.risk_flags || execution.risk_flags || []).slice(0, 4);
+  const snapTs = item.snapshot_ts || fallbackTs;
+  const chartHtml = miniSignalChart(
+    item.result_sparkline || [],
+    t('opsResultChartNote'),
+    item.result_value,
+    item.result_change ?? null,
+    { itemId: item.result, category: item.category || state.selectedCategory },
+  );
+  const card = document.createElement('article');
+  card.className = `advice-card ops-card ${severity}`;
+  renderAdviceCard(
+    card,
+    `
+      <div class="ops-card-head">
+        <div class="advice-title-row">
+          <span class="advice-badge">${severityBadgeLabel(severity)}</span>
+          <span class="ops-chip">${kindLabel}</span>
+          ${categoryChip}
+          <span class="ops-chip">${formatAmount(stepsCount)} ${t('opsStepsShort')}</span>
+        </div>
+        <div class="ops-card-path">
+          ${inputPrefix}
+          <strong>${adviceTitleMarkup(item, sourceName, resultName)}</strong>
+        </div>
+      </div>
+      <div class="ops-kpi-grid">
+        <div class="ops-kpi">
+          <span>${t('opsCraftCost')}</span>
+          <strong>${formatPriceAmount(craftCost)} ${targetLabel}</strong>
+          ${unitCost > 0 ? `<small>${formatAmount(item.input_count || 1)} × ${formatPriceAmount(unitCost)} ${t('opsUnitPrice')}</small>` : ''}
+        </div>
+        <div class="ops-kpi">
+          <span>${t('opsResultValue')}</span>
+          <strong>${formatPriceAmount(resultValue)} ${targetLabel}</strong>
+          <small>${escapeHtml(resultName)}</small>
+        </div>
+        <div class="ops-kpi">
+          <span>${t('profit')}</span>
+          <strong class="${profitClass}">${profit > 0 ? '+' : ''}${formatPriceAmount(profit)} ${targetLabel}</strong>
+          <small>${t('minVolume')}: ${formatAmount(item.min_volume ?? execution.volume ?? 0)}</small>
+        </div>
+        <div class="ops-kpi">
+          <span>${t('margin')}</span>
+          <strong class="${profitClass}">${formatChange(marginPct)}</strong>
+          <small>${t('executionQuality')}: ${escapeHtml(executionQualityLabel(execution.quality))}</small>
+        </div>
+      </div>
+      ${renderOperationLadder(item)}
+      <div class="ops-card-footer">
+        <span class="ops-meta-pill quality-${escapeHtml(execution.quality || 'partial')}">${t('executionQuality')}: ${escapeHtml(executionQualityLabel(execution.quality))}</span>
+        ${snapTs ? `<span class="ops-meta-pill">${t('opsSnapshotFreshness')}: ${escapeHtml(snapshotAgeText(snapTs))}</span>` : ''}
+        ${riskFlags.map(flag => `<span class="ops-meta-pill is-risk">${escapeHtml(riskFlagLabel(flag))}</span>`).join('')}
+      </div>
+    `,
+    chartHtml,
+  );
+  return card;
+}
+
+function renderOpsEntrySetCard(item, { showCategory = false, fallbackTs = null } = {}) {
+  const label = state.lang === 'ru' ? item.label_ru : item.label_en;
+  const targetLabel = escapeHtml(currencyLabel(item.target || selectedTarget()));
+  const execution = item.execution || {};
+  const snapTs = item.snapshot_ts || fallbackTs;
+  const componentsHtml = (item.components || []).map(component => {
+    const rawName = state.lang === 'ru' ? component.source_name_ru : component.source_name_en;
+    const name = adviceEntryName(component.source, rawName);
+    const entry = findAnyEntry(component.source);
+    const icon = entryIcon(entry);
+    return `
+      <span class="ops-set-part">
+        ${icon ? `<img src="${escapeHtml(icon)}" alt="">` : ''}
+        <span>${formatAmount(component.input_count)} × ${escapeHtml(name)}</span>
+        <small>${formatPriceAmount(component.cost)} ${targetLabel}</small>
+      </span>
+    `;
+  }).join('');
+  return `
+    <article class="advice-card ops-set-card watch">
+      <div class="advice-card-layout no-chart">
+        <div class="advice-card-content">
+          <div class="ops-set-head">
+            <div class="advice-title-row">
+              <span class="advice-badge">${t('recipeEntrySet')}</span>
+              ${showCategory && item.category ? `<span class="ops-chip ops-chip-category">${escapeHtml(categoryLabelById(item.category))}</span>` : ''}
+              <strong>${escapeHtml(label || item.set_id || '-')}</strong>
+            </div>
+            <div class="ops-set-total">
+              <span>${t('entrySetCost')}</span>
+              <strong>${formatPriceAmount(item.set_cost)} ${targetLabel}</strong>
+            </div>
+          </div>
+          <div class="ops-set-parts">${componentsHtml}</div>
+          <div class="ops-card-footer">
+            <span class="ops-meta-pill quality-${escapeHtml(execution.quality || 'partial')}">${t('executionQuality')}: ${escapeHtml(executionQualityLabel(execution.quality))}</span>
+            <span class="ops-meta-pill">${t('minVolume')}: ${formatAmount(item.min_volume ?? execution.volume ?? 0)}</span>
+            ${snapTs ? `<span class="ops-meta-pill">${t('opsSnapshotFreshness')}: ${escapeHtml(snapshotAgeText(snapTs))}</span>` : ''}
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderOperationSignals() {
+  const container = byId('advice-list-ops');
+  if (!container) return;
+  const currentData = state.rates[state.selectedCategory] || {};
+  const hasCurrentRecipes = currentCategoryHasModeledRecipes(currentData);
+  const scope = opsEffectiveScope(currentData);
+  const maxSteps = Number(byId('chain-max-steps')?.value || 5);
+  const filterMode = state.opsControls.filter || 'profitable';
+  const sortMode = state.opsControls.sort || 'rank';
+
+  if (scope === 'all' && state.opsControls.allKey !== opsAllKey() && !state.opsControls.isLoadingAll && !state.opsControls.allError) {
+    loadAllRecipeOperations(false);
+  }
+
+  const allData = state.opsControls.allKey === opsAllKey() ? state.opsControls.allData : null;
+  let rawOps = [];
+  let rawSets = [];
+  let snapshotTs = currentData.created_ts || null;
+
+  if (scope === 'all' && allData) {
+    rawOps = Array.isArray(allData.opportunities) ? allData.opportunities : [];
+    rawSets = Array.isArray(allData.set_costs) ? allData.set_costs : [];
+    snapshotTs = allData.created_ts || snapshotTs;
+  } else if (scope === 'current') {
+    const recipes = currentData.recipes || {};
+    if (Array.isArray(recipes.opportunities) && recipes.opportunities.length) {
+      rawOps = recipes.opportunities;
+    } else {
+      rawOps = (state.advice || []).filter(item => item && item.kind && item.kind !== 'note');
+    }
+    rawSets = Array.isArray(recipes.set_costs) ? recipes.set_costs : [];
+  }
+
+  const stepFiltered = rawOps.filter(item => Number(item.path_steps || 1) <= maxSteps);
+  const filtered = stepFiltered.filter(item => {
+    const profit = Number(item.profit || 0);
+    const isExecutable = item.execution ? Boolean(item.execution.executable) : Boolean(item.executable !== false);
+    if (filterMode === 'executable') return profit > 0 && isExecutable;
+    if (filterMode === 'profitable') return profit > 0;
+    return true;
+  });
+
+  const sorted = [...filtered].sort((left, right) => {
+    if (sortMode === 'profit') return Number(right.profit || 0) - Number(left.profit || 0);
+    if (sortMode === 'margin') return Number(right.margin || 0) - Number(left.margin || 0);
+    return Number(right.rank_score || 0) - Number(left.rank_score || 0)
+      || Number(right.margin || 0) - Number(left.margin || 0);
+  });
+
+  const executablePositiveCount = stepFiltered.filter(
+    item => Number(item.profit || 0) > 0 && (item.execution ? Boolean(item.execution.executable) : true),
+  ).length;
+  const bestMargin = sorted.length ? Math.max(...sorted.map(item => Number(item.margin || 0) * 100)) : null;
+
+  const autoAllBanner = state.opsControls.scope === 'auto' && !hasCurrentRecipes
+    ? `<p class="ops-context-hint">${t('opsNoModeledRecipesHint')}</p>`
+    : '';
+
+  const categorySummaryBar = scope === 'all' && Array.isArray(allData?.categories)
+    ? `
+      <div class="ops-category-pills">
+        <span class="ops-category-pills-label">${t('opsAllCategoriesLoaded')}:</span>
+        ${allData.categories.map(cat => {
+          const countLabel = cat.positive_count > 0
+            ? `${formatAmount(cat.positive_count)}`
+            : (cat.set_costs_count > 0 ? `${formatAmount(cat.set_costs_count)} ${t('recipeEntrySet').toLowerCase()}` : t('opsCategoryEmptyChip'));
+          return `
+            <button type="button" class="ops-category-pill${cat.category === state.selectedCategory ? ' active' : ''}${cat.positive_count > 0 ? ' has-profit' : ''}" data-ops-jump-category="${escapeHtml(cat.category)}">
+              <span>${escapeHtml(categoryLabelById(cat.category))}</span>
+              <small>${escapeHtml(countLabel)}</small>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `
+    : '';
+
+  container.innerHTML = `
+    <div class="ops-toolbar">
+      <div class="ops-segmented" role="group" aria-label="${escapeHtml(t('bestOperations'))}">
+        <button type="button" class="ops-seg-btn${scope === 'all' ? ' active' : ''}" data-ops-scope="all">${t('opsScopeAll')}</button>
+        <button type="button" class="ops-seg-btn${scope === 'current' ? ' active' : ''}" data-ops-scope="current">${t('opsScopeCurrent')}</button>
+      </div>
+      <div class="ops-toolbar-filters">
+        <select id="ops-filter-select" class="form-select form-select-sm" aria-label="${escapeHtml(t('bestOperations'))}">
+          <option value="executable"${filterMode === 'executable' ? ' selected' : ''}>${t('opsFilterExecutable')}</option>
+          <option value="profitable"${filterMode === 'profitable' ? ' selected' : ''}>${t('opsFilterProfitable')}</option>
+          <option value="all"${filterMode === 'all' ? ' selected' : ''}>${t('opsFilterAll')}</option>
+        </select>
+        <select id="ops-sort-select" class="form-select form-select-sm" aria-label="${escapeHtml(t('opsSortRank'))}">
+          <option value="rank"${sortMode === 'rank' ? ' selected' : ''}>${t('opsSortRank')}</option>
+          <option value="profit"${sortMode === 'profit' ? ' selected' : ''}>${t('opsSortProfit')}</option>
+          <option value="margin"${sortMode === 'margin' ? ' selected' : ''}>${t('opsSortMargin')}</option>
+        </select>
+      </div>
+    </div>
+    ${autoAllBanner}
+    ${categorySummaryBar}
+    ${scope === 'all' && state.opsControls.isLoadingAll ? loadingMarkup(t('opsLoadingAll')) : ''}
+    ${scope === 'all' && state.opsControls.allError ? `<div class="alert alert-danger ops-error-box">${escapeHtml(state.opsControls.allError)}</div>` : ''}
+    ${(!state.opsControls.isLoadingAll || scope === 'current') ? `
+      <div class="ops-summary-strip">
+        <div><span>${t('opsTotalFound')}</span><strong>${formatAmount(sorted.length)}</strong></div>
+        <div><span>${t('opsExecutableCount')}</span><strong class="${executablePositiveCount > 0 ? 'change-up' : ''}">${formatAmount(executablePositiveCount)}</strong></div>
+        <div><span>${t('opsBestMargin')}</span><strong class="${bestMargin && bestMargin > 0 ? 'change-up' : ''}">${bestMargin === null ? '-' : formatChange(bestMargin)}</strong></div>
+        <div><span>${t('opsSnapshotFreshness')}</span><strong>${escapeHtml(snapshotAgeText(snapshotTs))}</strong></div>
+      </div>
+    ` : ''}
+    <div id="ops-cards-host" class="advice-list ops-cards-grid"></div>
+    ${rawSets.length ? `
+      <section class="ops-entry-sets">
+        <div class="ops-entry-sets-head">
+          <h3>${t('opsEntrySetsTitle')}</h3>
+          <p class="text-secondary">${t('opsEntrySetsHint')}</p>
+        </div>
+        <div class="ops-entry-sets-list">
+          ${rawSets.map(item => renderOpsEntrySetCard(item, { showCategory: scope === 'all', fallbackTs: snapshotTs })).join('')}
+        </div>
+      </section>
+    ` : ''}
+  `;
+
+  const host = byId('ops-cards-host');
+  if (host) {
+    if (sorted.length) {
+      sorted.forEach(item => {
+        host.appendChild(renderOperationCard(item, { showCategory: scope === 'all', fallbackTs: snapshotTs }));
+      });
+    } else if (!(scope === 'all' && state.opsControls.isLoadingAll)) {
+      const emptyKey = rawOps.length ? 'opsEmptyFiltered' : 'noMarketChains';
+      host.innerHTML = `<p class="text-secondary ops-empty-msg">${t(emptyKey)}</p>`;
+    }
+  }
+
+  container.querySelectorAll('[data-ops-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.opsControls.scope = btn.dataset.opsScope;
+      if (state.opsControls.scope === 'all') {
+        loadAllRecipeOperations(false);
+      }
+      renderOperationSignals();
+    });
+  });
+  container.querySelectorAll('[data-ops-jump-category]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cat = btn.dataset.opsJumpCategory;
+      if (!cat) return;
+      state.opsControls.scope = 'current';
+      if (cat !== state.selectedCategory && state.categories[cat]) {
+        selectCategoryById(cat);
+      } else {
+        renderOperationSignals();
+      }
+    });
+  });
+  byId('ops-filter-select')?.addEventListener('change', event => {
+    state.opsControls.filter = event.target.value;
+    renderOperationSignals();
+  });
+  byId('ops-sort-select')?.addEventListener('change', event => {
+    state.opsControls.sort = event.target.value;
+    renderOperationSignals();
+  });
+  scheduleMiniCanvasHydrate();
 }
 
 function renderActiveTradeOperation(item) {
@@ -8772,7 +9225,7 @@ function renderAdviceList(list, advice, emptyText) {
     const card = document.createElement('article');
     const severity = item.severity || item.kind || 'watch';
     card.className = `advice-card ${severity}`;
-    const title = state.lang === 'ru' ? item.title_ru : item.title_en;
+    const title = severityBadgeLabel(severity);
     const rawSourceName = state.lang === 'ru' ? item.source_name_ru : item.source_name_en;
     const rawResultName = state.lang === 'ru' ? item.result_name_ru : item.result_name_en;
     const sourceName = adviceEntryName(item.source, rawSourceName);
@@ -8783,7 +9236,7 @@ function renderAdviceList(list, advice, emptyText) {
     renderAdviceCard(
       card,
       `<div class="advice-title-row"><span class="advice-badge">${title}</span><strong>${titleMarkup}</strong></div><p>${message}</p>`,
-      miniSignalChart(item.result_sparkline || [], basis || t('resultChartBasis'), item.result_value),
+      miniSignalChart(item.result_sparkline || [], basis || t('opsResultChartNote'), item.result_value, item.result_change ?? null, { itemId: item.result }),
     );
     list.appendChild(card);
   });
@@ -8827,6 +9280,14 @@ function riskFlagLabel(flag) {
     stale_snapshot: t('riskStaleSnapshot'),
     short_history: t('riskShortHistory'),
     high_volatility: t('riskHighVolatility'),
+    no_stock: t('crossRiskNoStock'),
+    unknown_stock: t('crossRiskUnknownStock'),
+    offline_offer: t('crossRiskOfflineOffer'),
+    insufficient_stock: t('crossRiskInsufficientStock'),
+    below_min_lot: t('crossRiskBelowMinLot'),
+    lot_mismatch: t('crossRiskLotMismatch'),
+    thin_orderbook: t('crossRiskThinOrderbook'),
+    price_outlier: t('crossRiskPriceOutlier'),
   };
   return labels[flag] || String(flag || '-').replaceAll('_', ' ');
 }
@@ -8862,6 +9323,80 @@ function adviceMessage(item, sourceName, resultName) {
   return state.lang === 'ru' ? item.message_ru : item.message_en;
 }
 
+function crossSelectableCurrencies() {
+  const entries = state.categories.Currency || [];
+  const availableIds = new Set(entries.map(entry => entry.id).filter(Boolean));
+  const ordered = [];
+  const base = selectedTarget();
+  const pushUnique = id => {
+    if (!id || ordered.includes(id)) return;
+    if (availableIds.size && !availableIds.has(id)) return;
+    ordered.push(id);
+  };
+  pushUnique(base);
+  CROSS_LIQUID_CANDIDATES.forEach(pushUnique);
+  const currencyRates = state.rates.Currency?.rows || [];
+  [...currencyRates]
+    .filter(row => Number(row?.volume || 0) > 0)
+    .sort((left, right) => Number(right.volume || 0) - Number(left.volume || 0))
+    .slice(0, 12)
+    .forEach(row => pushUnique(row.id));
+  if (!ordered.length) {
+    availableTargetIds().forEach(id => {
+      if (id && !ordered.includes(id)) ordered.push(id);
+    });
+  }
+  return ordered.slice(0, 12);
+}
+
+function crossPresetTargets(preset) {
+  const selectable = crossSelectableCurrencies();
+  const base = selectedTarget();
+  if (preset === 'liquid') {
+    const list = [base, ...selectable.filter(id => id !== base)].filter(Boolean);
+    return list.slice(0, Math.min(6, CROSS_MAX_TARGETS));
+  }
+  const core = [base, ...availableTargetIds().filter(id => id !== base)].filter(Boolean);
+  return core.slice(0, Math.min(3, CROSS_MAX_TARGETS));
+}
+
+function crossSelectedTargets() {
+  const base = selectedTarget();
+  const selectable = new Set(crossSelectableCurrencies());
+  const raw = Array.isArray(state.crossControls.targets) && state.crossControls.targets.length
+    ? state.crossControls.targets
+    : crossPresetTargets(state.crossControls.preset || 'core');
+  const ordered = [];
+  if (base) ordered.push(base);
+  raw.forEach(id => {
+    if (!id || ordered.includes(id)) return;
+    if (selectable.size && !selectable.has(id)) return;
+    if (ordered.length < CROSS_MAX_TARGETS) ordered.push(id);
+  });
+  return ordered;
+}
+
+function syncChainDepthControl(tab = state.activeAdviceTab) {
+  const control = byId('chain-depth-control');
+  const select = byId('chain-max-steps');
+  if (!control || !select) return;
+  const visible = tab === 'ops' || tab === 'cross';
+  control.classList.toggle('d-none', !visible);
+  if (!visible) return;
+  const currentVal = Number(select.value || 5);
+  const minVal = tab === 'cross' ? 2 : 1;
+  const maxVal = tab === 'cross'
+    ? Math.max(2, Math.min(5, crossSelectedTargets().length || 3))
+    : 5;
+  const desired = Math.max(minVal, Math.min(maxVal, Number.isFinite(currentVal) ? currentVal : maxVal));
+  const options = [];
+  for (let value = minVal; value <= maxVal; value += 1) {
+    options.push(`<option value="${value}"${value === desired ? ' selected' : ''}>${value}</option>`);
+  }
+  select.innerHTML = options.join('');
+  select.value = String(desired);
+}
+
 function switchAdviceTab(tab) {
   state.activeAdviceTab = tab;
   document.querySelectorAll('.advice-tab').forEach(button => {
@@ -8870,59 +9405,329 @@ function switchAdviceTab(tab) {
   ['market', 'buy', 'sell', 'ops', 'active', 'cross'].forEach(name => {
     byId(`advice-list-${name}`)?.classList.toggle('d-none', name !== tab);
   });
+  syncChainDepthControl(tab);
   if (tab === 'ops') renderOperationSignals();
   if (tab === 'active') loadActiveTrades();
   if (tab === 'cross') loadCrossCurrencyDeals();
 }
 
-function renderCrossDeals() {
-  const list = byId('advice-list-cross');
-  if (!list) return;
-  list.innerHTML = '';
-  if (state.isLoadingCrossDeals) {
-    list.innerHTML = loadingMarkup(t('crossLoading'));
-    return;
-  }
-  if (!state.crossDeals.length) {
-    const meta = state.crossDealsMeta || {};
-    const errors = Array.isArray(meta.errors) && meta.errors.length
-      ? `<p class="text-secondary">${t('cycleErrors')}: ${formatAmount(meta.errors.length)}</p>`
+function renderCrossCycleCard(cycle, { isNear = false, expanded = false } = {}) {
+  const baseId = cycle.route?.[0] || selectedTarget();
+  const baseLabel = escapeHtml(currencyLabel(baseId));
+  const severity = isNear ? 'watch' : (cycle.severity || 'watch');
+  const marginPct = Number(cycle.margin || 0) * 100;
+  const rawMarginPct = Number((cycle.raw_margin ?? cycle.margin) || 0) * 100;
+  const marginClass = marginPct > 0 ? 'change-up' : marginPct < 0 ? 'change-down' : '';
+  const maxStart = Number(cycle.max_start_amount ?? cycle.min_volume ?? 0);
+  const minStart = Number(cycle.min_start_amount ?? 1);
+  const estProfit = Number(cycle.sample_profit ?? cycle.profit ?? 0);
+  const leftovers = Array.isArray(cycle.leftovers) ? cycle.leftovers : [];
+  const riskFlags = Array.isArray(cycle.risk_flags) ? cycle.risk_flags : [];
+  const reliabilityLabel = !cycle.executable
+    ? t('crossNotExecutable')
+    : (riskFlags.length ? t('crossExecutableWarn') : t('crossExecutableOk'));
+  const reliabilityClass = !cycle.executable ? 'change-down' : (riskFlags.length ? '' : 'change-up');
+  const routeHtml = (cycle.route || []).map(currencyMarkup).join('<span class="advice-arrow">→</span>');
+  const stepRows = (cycle.steps || []).map((step, index) => {
+    const stepIn = Number(step.sample_amount_in || 0);
+    const stepOut = Number(step.sample_amount_out || 0);
+    const rateText = formatExchangeRatePair(step.effective_rate || step.rate, step.from, step.to);
+    const secondRateText = step.second_best_rate
+      ? ` · ${t('crossSecondRateLabel')}: ${formatExchangeRatePair(step.second_best_rate, step.from, step.to)}`
       : '';
-    list.innerHTML = `<p class="text-secondary">${t('noCrossDeals')}</p>${errors}`;
-    return;
-  }
-  if (state.crossDealsMeta) {
-    const meta = state.crossDealsMeta;
-    list.innerHTML = `
-      <p class="text-secondary">
-        ${t('currencyCycleBasis')}: ${formatAmount(meta.edge_count || 0)} / ${formatAmount(meta.pair_count || 0)} ${t('scannedPairs')},
-        ${t('afterBuffer')}: ${formatAmount((meta.fee_pct || 0) * 100)}%
-      </p>
+    const stockText = step.stock_known === false || step.available_from === null || step.available_from === undefined
+      ? t('crossRiskUnknownStock')
+      : `${formatPriceAmount(step.available_from)} ${escapeHtml(currencyLabel(step.from))}`;
+    return `
+      <div class="cross-step-row">
+        <span class="cross-step-index">${t('step')} ${index + 1}</span>
+        <div class="cross-step-flow">
+          <span class="cross-step-side">
+            <small>${t('crossGiveLabel')}</small>
+            <strong>${stepIn > 0 ? formatPriceAmount(stepIn) : '-'}</strong>
+            <span class="cross-currency-inline">${currencyMarkup(step.from)}</span>
+          </span>
+          <span class="advice-arrow">→</span>
+          <span class="cross-step-side">
+            <small>${t('crossGetLabel')}</small>
+            <strong>${stepOut > 0 ? formatPriceAmount(stepOut) : '-'}</strong>
+            <span class="cross-currency-inline">${currencyMarkup(step.to)}</span>
+          </span>
+        </div>
+        <div class="cross-step-meta">
+          <span>${t('exchangeRate')}: ${escapeHtml(rateText)}${escapeHtml(secondRateText)}</span>
+          <span>${t('crossStockLabel')}: ${stockText} · ${t('offers')}: ${formatAmount(step.offer_count || 0)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const leftoverPills = leftovers
+    .filter(item => Number(item?.amount || 0) > 0)
+    .map(item => `<span class="ops-meta-pill">${t('crossLeftoverLabel')}: ${formatPriceAmount(item.amount)} ${escapeHtml(currencyLabel(item.currency))}</span>`)
+    .join('');
+
+  const card = document.createElement('article');
+  card.className = `advice-card cross-cycle-card ${severity}`;
+  renderAdviceCard(card, `
+    <div class="cross-card-head">
+      <div class="advice-title-row">
+        <span class="advice-badge">${severityBadgeLabel(severity)}</span>
+        <span class="ops-chip">${formatAmount(cycle.step_count || (cycle.steps || []).length)} ${t('opsStepsShort')}</span>
+        <strong class="advice-path">${routeHtml}</strong>
+      </div>
+    </div>
+    <div class="cross-kpi-grid">
+      <div class="ops-kpi">
+        <span>${t('crossNetMargin')}</span>
+        <strong class="${marginClass}">${formatChange(marginPct)}</strong>
+        <small>${t('crossRawMargin')}: ${formatChange(rawMarginPct)}</small>
+      </div>
+      <div class="ops-kpi">
+        <span>${t('crossMaxStart')}</span>
+        <strong>${maxStart > 0 ? `${formatPriceAmount(maxStart)} ${baseLabel}` : '-'}</strong>
+        <small>${t('crossMinLot')}: ${formatPriceAmount(minStart)} ${baseLabel}</small>
+      </div>
+      <div class="ops-kpi">
+        <span>${t('crossEstProfit')}</span>
+        <strong class="${estProfit > 0 ? 'change-up' : estProfit < 0 ? 'change-down' : ''}">${estProfit > 0 ? '+' : ''}${formatPriceAmount(estProfit)} ${baseLabel}</strong>
+        <small>${t('start')}: ${formatPriceAmount(cycle.sample_start_amount || minStart)} ${baseLabel}</small>
+      </div>
+      <div class="ops-kpi">
+        <span>${t('crossReliability')}</span>
+        <strong class="${reliabilityClass}">${escapeHtml(reliabilityLabel)}</strong>
+        ${cycle.min_offers !== null && cycle.min_offers !== undefined ? `<small>${t('offers')}: ≥ ${formatAmount(cycle.min_offers)}</small>` : ''}
+      </div>
+    </div>
+    ${(riskFlags.length || leftoverPills) ? `
+      <div class="ops-card-footer">
+        ${riskFlags.map(flag => `<span class="ops-meta-pill is-risk">${escapeHtml(riskFlagLabel(flag))}</span>`).join('')}
+        ${leftoverPills}
+      </div>
+    ` : ''}
+    <details class="cross-steps-details"${expanded ? ' open' : ''}>
+      <summary>${t('crossStepsToggle')} (${formatAmount((cycle.steps || []).length)})</summary>
+      <div class="cross-step-list">${stepRows}</div>
+    </details>
+  `);
+  return card;
+}
+
+function renderCrossRatesTable(edges, { expanded = false } = {}) {
+  if (!Array.isArray(edges) || !edges.length) return '';
+  const rowsHtml = edges.map(edge => {
+    const flags = [];
+    if (edge.stock_known === false) flags.push(t('crossRiskUnknownStock'));
+    if (edge.online === false) flags.push(t('crossRiskOfflineOffer'));
+    if (edge.low_volume) flags.push(t('riskLowVolume'));
+    if (edge.price_outlier) flags.push(t('crossRiskPriceOutlier'));
+    if (edge.lot_feasible === false) flags.push(t('crossRiskInsufficientStock'));
+    const availCell = edge.stock_known === false || edge.available_from === null || edge.available_from === undefined
+      ? escapeHtml(t('crossRiskUnknownStock'))
+      : `${formatPriceAmount(edge.available_from)} ${escapeHtml(currencyLabel(edge.from))}`;
+    return `
+      <tr>
+        <td><span class="cross-currency-inline">${currencyMarkup(edge.from)}</span></td>
+        <td><span class="cross-currency-inline">${currencyMarkup(edge.to)}</span></td>
+        <td>${escapeHtml(formatExchangeRatePair(edge.raw_rate || edge.rate, edge.from, edge.to))}</td>
+        <td>${escapeHtml(formatExchangeRatePair(edge.effective_rate || edge.rate, edge.from, edge.to))}</td>
+        <td>${availCell}</td>
+        <td>${formatAmount(edge.offer_count || 0)}${flags.length ? ` <span class="ops-meta-pill is-risk">${escapeHtml(flags[0])}</span>` : ''}</td>
+      </tr>
+    `;
+  }).join('');
+  return `
+    <details class="cross-rates-panel"${expanded ? ' open' : ''}>
+      <summary>${t('crossCheckedRatesTitle')} (${formatAmount(edges.length)})</summary>
+      <div class="active-trades-wrap">
+        <table class="active-trades-table cross-rates-table">
+          <thead>
+            <tr>
+              <th>${t('crossCheckedRatesFrom')}</th>
+              <th>${t('crossCheckedRatesTo')}</th>
+              <th>${t('crossCheckedRatesBest')}</th>
+              <th>${t('crossCheckedRatesEffective')}</th>
+              <th>${t('crossCheckedRatesStock')}</th>
+              <th>${t('offers')}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </details>
+  `;
+}
+
+function renderCrossDeals() {
+  const container = byId('advice-list-cross');
+  if (!container) return;
+  const base = selectedTarget();
+  const selectable = crossSelectableCurrencies();
+  const selected = crossSelectedTargets();
+  const selectedSet = new Set(selected);
+  const feePct = Number.isFinite(Number(state.crossControls.feePct)) ? Number(state.crossControls.feePct) : 0.3;
+  const statusVal = state.crossControls.status || 'online';
+  const preset = state.crossControls.preset || 'core';
+  const meta = state.crossDealsMeta || null;
+
+  const chipsHtml = selectable.map(id => {
+    const isBase = id === base;
+    const isSelected = selectedSet.has(id);
+    const disabled = !isSelected && selected.length >= CROSS_MAX_TARGETS;
+    return `
+      <button type="button" class="cross-pool-chip${isSelected ? ' active' : ''}${isBase ? ' is-base' : ''}" data-cross-currency="${escapeHtml(id)}"${isBase || disabled ? ' disabled' : ''}>
+        ${currencyMarkup(id)}
+      </button>
+    `;
+  }).join('');
+
+  let summaryHtml = '';
+  if (meta) {
+    const cacheTag = meta.cached ? t('crossCachedLabel') : t('crossFreshLabel');
+    const warnParts = [];
+    if (meta.rate_limited) {
+      const retryText = meta.retry_after ? ` ${Math.ceil(Number(meta.retry_after))} ${t('crossSecondsShort')}` : '';
+      warnParts.push(`${t('crossRateLimitedNotice')}${retryText}`);
+    } else if (Number(meta.failed_pairs || 0) > 0) {
+      warnParts.push(`${t('crossPartialWarning')} (${t('cycleErrors')}: ${formatAmount(meta.failed_pairs)})`);
+    }
+    summaryHtml = `
+      <div class="cross-summary-strip">
+        <div><span>${t('currencyCycleBasis')}</span><strong>${formatAmount(meta.edge_count || 0)} / ${formatAmount(meta.pair_count || 0)}</strong></div>
+        <div><span>${t('afterBuffer')}</span><strong>${formatAmount((meta.fee_pct || 0) * 100)}%</strong></div>
+        <div><span>${t('opsSnapshotFreshness')}</span><strong>${escapeHtml(snapshotAgeText(meta.created_ts))} · ${escapeHtml(cacheTag)}</strong></div>
+        <div><span>${t('crossStatusLabel')}</span><strong>${escapeHtml(statusVal === 'online' ? t('statusOnline') : t('statusAny'))}</strong></div>
+      </div>
+      ${warnParts.length ? `<div class="cross-partial-alert">${escapeHtml(warnParts.join(' · '))}</div>` : ''}
     `;
   }
-  state.crossDeals.forEach(cycle => {
-    const card = document.createElement('article');
-    card.className = `advice-card ${cycle.severity || 'weak'}`;
-    const badge = cycle.severity === 'signal' ? t('signalLabel') : t('weakSignalLabel');
-    const route = (cycle.route || []).map(currencyMarkup).join('<span class="advice-arrow">→</span>');
-    const stepRows = (cycle.steps || []).map((step, index) => `
-      <div class="chain-step">
-        <strong>${t('step')} ${index + 1}</strong>
-        <span>${currencyMarkup(step.from)} → ${currencyMarkup(step.to)} · ${t('exchangeRate')}: ${formatPriceAmount(step.effective_rate || step.rate)}</span>
-        <small>${t('volume')}: ${formatAmount(step.available_from || 0)} ${currencyLabel(step.from)} · ${t('offers')}: ${formatAmount(step.offer_count || 0)}</small>
+
+  let bodyHtml = '';
+  if (selected.length < 2) {
+    bodyHtml = `<p class="text-secondary">${t('crossNeedTwoCurrencies')}</p>`;
+  } else if (state.isLoadingCrossDeals) {
+    bodyHtml = loadingMarkup(t('crossLoading'));
+  } else if (state.crossDealsError) {
+    bodyHtml = `
+      <div class="alert alert-danger cross-error-box">
+        <div>
+          <strong>${t('crossErrorTitle')}</strong>
+          <p>${escapeHtml(state.crossDealsError)}</p>
+        </div>
+        <button id="cross-retry-btn" type="button" class="btn btn-outline-light btn-sm">${t('crossRetryBtn')}</button>
       </div>
-    `).join('');
-    renderAdviceCard(card, `
-      <div class="advice-title-row"><span class="advice-badge">${badge}</span><strong class="advice-path">${route}</strong></div>
-      <div class="deal-meta">
-        <span>${t('start')}: ${formatPriceAmount(cycle.start_amount)} ${currencyLabel(cycle.route?.[0] || selectedTarget())}</span>
-        <span>${t('finish')}: ${formatPriceAmount(cycle.finish_amount)} ${currencyLabel(cycle.route?.[0] || selectedTarget())}</span>
-        <span>${t('profit')}: ${formatPriceAmount(cycle.profit)} ${currencyLabel(cycle.route?.[0] || selectedTarget())} (${formatChange(cycle.margin * 100)})</span>
-        <span>${t('minVolume')}: ${formatAmount(cycle.min_volume || 0)}</span>
+    `;
+  }
+
+  container.innerHTML = `
+    <div class="cross-toolbar">
+      <div class="cross-toolbar-top">
+        <div class="ops-segmented" role="group" aria-label="${escapeHtml(t('crossPoolLabel'))}">
+          <button type="button" class="ops-seg-btn${preset === 'core' ? ' active' : ''}" data-cross-preset="core">${t('crossPresetCore')}</button>
+          <button type="button" class="ops-seg-btn${preset === 'liquid' ? ' active' : ''}" data-cross-preset="liquid">${t('crossPresetLiquid')}</button>
+        </div>
+        <div class="cross-toolbar-params">
+          <label class="cross-param-field">
+            <span>${t('crossFeeLabel')}</span>
+            <input id="cross-fee-input" class="form-control form-control-sm" type="number" min="0" max="10" step="0.1" value="${escapeHtml(String(feePct))}">
+          </label>
+          <label class="cross-param-field">
+            <span>${t('crossStatusLabel')}</span>
+            <select id="cross-status-select" class="form-select form-select-sm">
+              <option value="online"${statusVal === 'online' ? ' selected' : ''}>${t('statusOnline')}</option>
+              <option value="any"${statusVal === 'any' ? ' selected' : ''}>${t('statusAny')}</option>
+            </select>
+          </label>
+          <button id="cross-refresh-btn" type="button" class="btn btn-primary btn-sm"${state.isLoadingCrossDeals ? ' disabled' : ''}>${t('crossRefreshBtn')}</button>
+        </div>
       </div>
-      <div class="chain-steps">${stepRows}</div>
-    `);
-    list.appendChild(card);
+      <div class="cross-pool-row">
+        <div class="cross-pool-chips">${chipsHtml}</div>
+        <small class="text-secondary">${t('crossPoolLimitHint')}</small>
+      </div>
+    </div>
+    ${summaryHtml}
+    ${bodyHtml}
+    <div id="cross-cycles-host" class="cross-cards-list"></div>
+    <div id="cross-near-host"></div>
+    <div id="cross-rates-host"></div>
+  `;
+
+  if (!state.isLoadingCrossDeals && !state.crossDealsError && selected.length >= 2 && meta) {
+    const cyclesHost = byId('cross-cycles-host');
+    const nearHost = byId('cross-near-host');
+    const ratesHost = byId('cross-rates-host');
+    const nearCycles = Array.isArray(state.crossNearDeals) ? state.crossNearDeals : [];
+    const edges = Array.isArray(meta.edges) ? meta.edges : [];
+
+    if (state.crossDeals.length && cyclesHost) {
+      state.crossDeals.forEach((cycle, index) => {
+        cyclesHost.appendChild(renderCrossCycleCard(cycle, { isNear: false, expanded: index === 0 }));
+      });
+    } else if (cyclesHost) {
+      cyclesHost.innerHTML = `<p class="text-secondary cross-empty-msg">${nearCycles.length ? t('crossWatchHint') : t('noCrossDeals')}</p>`;
+    }
+
+    if (!state.crossDeals.length && nearCycles.length && nearHost) {
+      nearHost.innerHTML = `<h3 class="cross-sub-heading">${t('crossNearTitle')}</h3><div id="cross-near-list" class="cross-cards-list"></div>`;
+      const nearList = byId('cross-near-list');
+      nearCycles.forEach(cycle => {
+        nearList?.appendChild(renderCrossCycleCard(cycle, { isNear: true, expanded: false }));
+      });
+    }
+
+    if (ratesHost && edges.length) {
+      ratesHost.innerHTML = renderCrossRatesTable(edges, { expanded: !state.crossDeals.length });
+    }
+  }
+
+  container.querySelectorAll('[data-cross-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextPreset = btn.dataset.crossPreset;
+      state.crossControls.preset = nextPreset;
+      state.crossControls.targets = crossPresetTargets(nextPreset);
+      syncChainDepthControl('cross');
+      loadCrossCurrencyDeals(false);
+    });
+  });
+
+  container.querySelectorAll('[data-cross-currency]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.crossCurrency;
+      if (!id || id === base) return;
+      const current = crossSelectedTargets();
+      let next;
+      if (current.includes(id)) {
+        next = current.filter(item => item !== id);
+      } else if (current.length < CROSS_MAX_TARGETS) {
+        next = [...current, id];
+      } else {
+        return;
+      }
+      state.crossControls.preset = 'custom';
+      state.crossControls.targets = next;
+      syncChainDepthControl('cross');
+      loadCrossCurrencyDeals(false);
+    });
+  });
+
+  byId('cross-fee-input')?.addEventListener('change', event => {
+    const parsed = Number(event.target.value);
+    state.crossControls.feePct = Number.isFinite(parsed) ? Math.max(0, Math.min(10, parsed)) : 0.3;
+    loadCrossCurrencyDeals(false);
+  });
+
+  byId('cross-status-select')?.addEventListener('change', event => {
+    state.crossControls.status = event.target.value === 'any' ? 'any' : 'online';
+    loadCrossCurrencyDeals(false);
+  });
+
+  byId('cross-refresh-btn')?.addEventListener('click', () => {
+    loadCrossCurrencyDeals(true);
+  });
+
+  byId('cross-retry-btn')?.addEventListener('click', () => {
+    loadCrossCurrencyDeals(true);
   });
 }
 
@@ -8954,9 +9759,11 @@ function inferConversionFactor(baseData, otherData) {
 
 function crossDealsKey() {
   const league = byId('live-league')?.value || '';
-  const status = byId('live-status')?.value || '';
-  const maxSteps = Math.max(2, Number(byId('chain-max-steps')?.value || 5));
-  return `${league}|currency-cycles|${selectedTarget()}|${status}|${maxSteps}|${availableTargetIds().join(',')}`;
+  const targets = crossSelectedTargets();
+  const status = state.crossControls.status || 'online';
+  const maxSteps = Math.max(2, Math.min(5, Number(byId('chain-max-steps')?.value || targets.length || 4)));
+  const feePct = Number.isFinite(Number(state.crossControls.feePct)) ? Number(state.crossControls.feePct) : 0.3;
+  return `${league}|currency-cycles|${selectedTarget()}|${status}|${maxSteps}|${feePct.toFixed(2)}|${targets.join(',')}`;
 }
 
 function multiTargetDealsKey() {
@@ -9158,47 +9965,91 @@ async function loadActiveTrades() {
   }
 }
 
-async function loadCrossCurrencyDeals() {
+async function loadCrossCurrencyDeals(forceRefresh = false) {
   const key = crossDealsKey();
-  if (state.crossDealsKey === key || state.isLoadingCrossDeals) {
+  const league = byId('live-league')?.value || '';
+  const targets = crossSelectedTargets();
+  if (!forceRefresh && state.isLoadingCrossDeals && state.crossDealsLoadingKey === key) {
+    return;
+  }
+  if (!forceRefresh && state.crossDealsKey === key && !state.crossDealsError && !state.isLoadingCrossDeals) {
     renderCrossDeals();
     return;
   }
-  const targets = availableTargetIds();
-  if (targets.length < 2) {
+  if (!league || targets.length < 2) {
+    state.crossDealsAbortController?.abort();
+    state.crossDealsAbortController = null;
+    state.crossDealsRequestId += 1;
+    state.isLoadingCrossDeals = false;
+    state.crossDealsLoadingKey = '';
     state.crossDeals = [];
+    state.crossNearDeals = [];
     state.crossDealsMeta = null;
-    state.crossDealsKey = key;
+    state.crossDealsError = '';
+    state.crossDealsKey = '';
     renderCrossDeals();
     return;
   }
+  state.crossDealsAbortController?.abort();
+  const controller = new AbortController();
+  state.crossDealsAbortController = controller;
+  const requestId = ++state.crossDealsRequestId;
+  state.crossDealsLoadingKey = key;
   state.isLoadingCrossDeals = true;
+  state.crossDealsError = '';
   renderCrossDeals();
   try {
+    const feePctRatio = Math.max(0, Math.min(0.2, (Number(state.crossControls.feePct) || 0) / 100));
+    const maxSteps = Math.max(2, Math.min(targets.length, Number(byId('chain-max-steps')?.value || targets.length)));
     const params = new URLSearchParams({
-      league: byId('live-league')?.value || '',
+      league,
       base: selectedTarget(),
       targets: targets.join(','),
-      status: 'online',
-      max_steps: String(Math.max(2, Number(byId('chain-max-steps')?.value || 5))),
+      status: state.crossControls.status || 'online',
+      max_steps: String(maxSteps),
       min_margin: '0.001',
-      fee_pct: '0.003',
+      fee_pct: feePctRatio.toFixed(4),
       min_volume: '1',
       limit: '30',
+      near_limit: '6',
     });
-    const response = await fetch(`/api/trade/currency-cycles?${params.toString()}`);
+    if (forceRefresh) params.set('refresh', 'true');
+    const response = await fetch(`/api/trade/currency-cycles?${params.toString()}`, { signal: controller.signal });
     const data = await response.json();
+    if (requestId !== state.crossDealsRequestId) return;
     if (!response.ok || data.error) throw new Error(data.error || t('tradeError'));
-    state.crossDeals = data.cycles || [];
+    const pairCount = Number(data.pair_count || 0);
+    const edgeCount = Number(data.edge_count || 0);
+    const failedPairs = Number(data.failed_pairs || 0);
+    if (pairCount > 0 && edgeCount === 0 && failedPairs >= pairCount) {
+      const retryText = data.rate_limited && data.retry_after
+        ? `${t('crossRateLimitedNotice')} ${Math.ceil(Number(data.retry_after))} ${t('crossSecondsShort')}`
+        : (data.errors?.[0]?.error || t('tradeError'));
+      state.crossDeals = [];
+      state.crossNearDeals = [];
+      state.crossDealsMeta = data;
+      state.crossDealsError = retryText;
+      state.crossDealsKey = '';
+      return;
+    }
+    state.crossDeals = Array.isArray(data.cycles) ? data.cycles : [];
+    state.crossNearDeals = Array.isArray(data.near_cycles) ? data.near_cycles : [];
     state.crossDealsMeta = data;
+    state.crossDealsError = '';
     state.crossDealsKey = key;
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError' || requestId !== state.crossDealsRequestId) return;
     state.crossDeals = [];
+    state.crossNearDeals = [];
     state.crossDealsMeta = null;
-    state.crossDealsKey = key;
+    state.crossDealsError = error?.message || t('tradeError');
+    state.crossDealsKey = '';
   } finally {
-    state.isLoadingCrossDeals = false;
-    renderCrossDeals();
+    if (requestId === state.crossDealsRequestId) {
+      state.isLoadingCrossDeals = false;
+      state.crossDealsLoadingKey = '';
+      renderCrossDeals();
+    }
   }
 }
 
@@ -9322,7 +10173,8 @@ function applyRatesData(data) {
   const currentTs = Number(data.created_ts || 0);
   state.rates[category] = data;
   if (currentTs > previousTs) {
-    state.crossDealsKey = '';
+    if (category === 'Currency') state.crossDealsKey = '';
+    state.opsControls.allKey = '';
     state.activeTradesKey = '';
     state.account.benchmarkRates = {};
   }
@@ -9679,14 +10531,10 @@ async function initLiveTrade(staticFallback = {}) {
       button.addEventListener('click', () => switchAdviceTab(button.dataset.adviceTab));
     });
     byId('chain-max-steps')?.addEventListener('change', () => {
-      renderOperationSignals();
       if (state.activeAdviceTab === 'cross') {
-        state.crossDealsKey = '';
-        loadCrossCurrencyDeals();
-      } else if (state.activeAdviceTab === 'active') {
-        renderActiveTrades();
-      } else {
-        switchAdviceTab('ops');
+        loadCrossCurrencyDeals(false);
+      } else if (state.activeAdviceTab === 'ops') {
+        renderOperationSignals();
       }
     });
     byId('auto-refresh-interval').addEventListener('change', event => {
@@ -9698,9 +10546,27 @@ async function initLiveTrade(staticFallback = {}) {
       byId(id).addEventListener('change', () => {
         state.rates = {};
         state.detailRates = {};
+        state.crossDealsAbortController?.abort();
+        state.crossDealsAbortController = null;
+        state.crossDealsRequestId += 1;
+        state.isLoadingCrossDeals = false;
+        state.crossDealsLoadingKey = '';
         state.crossDeals = [];
+        state.crossNearDeals = [];
         state.crossDealsMeta = null;
         state.crossDealsKey = '';
+        state.crossDealsError = '';
+        if (state.crossControls.preset !== 'custom') {
+          state.crossControls.targets = null;
+        }
+        state.opsControls.abortController?.abort();
+        state.opsControls.abortController = null;
+        state.opsControls.requestId += 1;
+        state.opsControls.loadingKey = '';
+        state.opsControls.isLoadingAll = false;
+        state.opsControls.allData = null;
+        state.opsControls.allKey = '';
+        state.opsControls.allError = '';
         state.activeTrades = [];
         state.activeTradesKey = '';
         state.historyTrends = [];

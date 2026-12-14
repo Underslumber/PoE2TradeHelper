@@ -113,3 +113,11 @@ def test_event_catalog_uses_utc_and_distinguishes_announcements_deployments_and_
     assert "two continuations" in ultimatum["title_en"]
     assert "разные Фрагменты Хозяина испытаний" in ultimatum["title_ru"]
 
+
+def test_event_study_includes_conquerors_of_wraeclast_launch():
+    rows = event_study("Conquerors of Wraeclast", "divine", "exalted", {})
+    launch = next(row for row in rows if row["date"] == "2026-12-11")
+    assert launch["publication_date"] == "2026-11-06"
+    assert launch["event_phase"] == "deployed"
+    assert "Conquerors of Wraeclast" in launch["title_en"]
+

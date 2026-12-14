@@ -205,3 +205,86 @@ def test_recipe_analysis_hides_dominated_emotion_extension():
     ]
 
     assert source_results == ["concentrated-liquid-suffering"]
+
+
+def test_stale_snapshot_downgrades_recipe_and_advice_severity_and_syncs_titles():
+    from app.profitability import enrich_trade_advice
+    from app.recipes import collect_stored_recipe_operations
+
+    rows = [
+        {"id": "diluted-liquid-ire", "text_ru": "Разбавленный жидкий гнев", "median": 1, "volume": 100},
+        {"id": "diluted-liquid-guilt", "text_ru": "Разбавленная жидкая вина", "median": 5, "volume": 100},
+    ]
+    payload = analyze_recipes("Delirium", rows, "exalted", snapshot_ts=1)
+    opp = payload["opportunities"][0]
+    assert "stale_snapshot" in opp["risk_flags"]
+    assert opp["severity"] == "weak"
+    assert opp["title_ru"] == "Слабый сигнал"
+    assert len(opp["chain_steps"]) == 2
+    assert opp["chain_steps"][0]["count"] == 3
+    assert opp["chain_steps"][1]["count"] == 1
+
+    enriched = enrich_trade_advice(
+        [{"kind": "emotion_path", "source": "diluted-liquid-ire", "result": "diluted-liquid-guilt", "severity": "signal", "title_ru": "Сигнал", "title_en": "Signal"}],
+        rows,
+        snapshot_ts=1,
+    )
+    assert enriched[0]["severity"] == "weak"
+    assert enriched[0]["title_ru"] == "Слабый сигнал"
+    assert enriched[0]["title_en"] == "Weak signal"
+
+    def fake_reader(*, league: str, category: str, target: str, status: str):
+        if category == "Breach":
+            return {
+                "created_ts": 1000.0,
+                "league": league,
+                "category": "Breach",
+                "target": target,
+                "rows": [
+                    {"id": "breach-splinter", "text_ru": "Осколок Разлома", "median": 0.1, "volume": 500},
+                    {"id": "breachstone", "text_ru": "Камень Разлома", "median": 45, "volume": 100},
+                ],
+            }
+        if category == "Fragments":
+            return {
+                "created_ts": 1000.0,
+                "league": league,
+                "category": "Fragments",
+                "target": target,
+                "rows": [
+                    {"id": "cowardly-fate", "text_ru": "Трусливый конец", "median": 8, "volume": 100},
+                    {"id": "deadly-fate", "text_ru": "Смертельный конец", "median": 10, "volume": 100},
+                    {"id": "victorious-fate", "text_ru": "Победный конец", "median": 12, "volume": 100},
+                ],
+            }
+        return None
+
+    combined = collect_stored_recipe_operations(
+        league="Fate",
+        target="exalted",
+        status="any",
+        reader=fake_reader,
+        now_ts=1100.0,
+    )
+    assert combined["stored"] is True
+    assert len(combined["opportunities"]) == 1
+    assert combined["opportunities"][0]["category"] == "Breach"
+    assert len(combined["set_costs"]) == 1
+    assert combined["set_costs"][0]["category"] == "Fragments"
+
+
+def test_breach_recipe_with_price_fixing_risk_cannot_be_signal():
+    payload = analyze_recipes(
+        "Breach",
+        [
+            {"id": "breach-splinter", "text_ru": "Осколок Разлома", "median": 0.1, "volume": 500, "offers": 20, "change": 2},
+            {"id": "breachstone", "text_ru": "Камень Разлома", "median": 45, "volume": 80, "offers": 1, "change": 50},
+        ],
+        "exalted",
+    )
+    opp = payload["opportunities"][0]
+    assert opp["profit"] == 15
+    assert "price_fixing_risk" in opp["risk_flags"]
+    assert opp["executable"] is False
+    assert opp["severity"] == "watch"
+    assert opp["title_ru"] == "Наблюдать"

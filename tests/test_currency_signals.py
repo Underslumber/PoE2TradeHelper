@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.currency_signals import _daily_values, _event_activity, _phase
+from app.currency_signals import _ARCHIVED, _daily_values, _event_activity, _phase
 
 
 def test_signal_uses_only_finished_utc_days_and_keeps_zero_volume():
@@ -28,3 +28,14 @@ def test_phase_uses_only_earlier_leagues_and_observed_exits():
     assert result["week"] == 13
     assert {x["league"] for x in result["samples"]} == {"Fate of the Vaal", "Runes of Aldur"}
     assert _phase("Fate of the Vaal", "divine", "exalted", date(2025, 12, 20))["samples"] == []
+
+
+def test_phase_for_conquerors_of_wraeclast_and_archived_leagues():
+    assert {"Fate of the Vaal", "Runes of Aldur", "Forbidden Rites"} <= _ARCHIVED
+    result = _phase("Conquerors of Wraeclast", "divine", "exalted", date(2026, 12, 13))
+    assert result["week"] == 1
+    assert {x["league"] for x in result["samples"]} == {
+        "Fate of the Vaal",
+        "Runes of Aldur",
+        "Forbidden Rites",
+    }

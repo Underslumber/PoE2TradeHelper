@@ -80,6 +80,25 @@ def test_known_league_start_ts_knows_runes_of_aldur():
     assert start == 1780081200.0
 
 
+def test_known_league_start_ts_knows_conquerors_of_wraeclast():
+    start = known_league_start_ts("Conquerors of Wraeclast", "Завоеватели Рэкласта")
+
+    assert start == 1797015600.0
+
+
+def test_select_market_league_prefers_conquerors_over_hc_and_permanent():
+    leagues = [
+        {"id": "HC Conquerors of Wraeclast", "text": "HC Conquerors of Wraeclast", "realm": "poe2"},
+        {"id": "Conquerors of Wraeclast", "text": "Завоеватели Рэкласта", "realm": "poe2"},
+        {"id": "Standard", "text": "Стандарт", "realm": "poe2"},
+        {"id": "Hardcore", "text": "Одна жизнь", "realm": "poe2"},
+    ]
+
+    assert select_market_league(leagues)["id"] == "Conquerors of Wraeclast"
+    assert "Forgemarks" in DEFAULT_SERVICE_CATEGORIES
+    assert "Verisium" in DEFAULT_SERVICE_CATEGORIES
+
+
 def test_market_snapshot_service_status_includes_funpay_rub_settings():
     service = MarketSnapshotService(MarketSnapshotServiceSettings(funpay_rub_enabled=True, funpay_rub_target="divine"))
 

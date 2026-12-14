@@ -177,12 +177,24 @@ _EVENTS: tuple[dict[str, Any], ...] = (
         "event_scope": "poe2_market_event",
         "trade_relevance": "1.0/full-release information may alter end-of-league market expectations; no causal effect is assumed.",
     },
+    {
+        "market_leagues": ("Conquerors of Wraeclast",),
+        "date": "2026-12-11",
+        "publication_date": "2026-11-06",
+        "launch_date": "2026-12-11",
+        "event_phase": "deployed",
+        "title_en": "Path of Exile 2 Full Release (1.0) and Conquerors of Wraeclast launch",
+        "title_ru": "Выход полной версии Path of Exile 2 (1.0) и лиги «Завоеватели Рэкласта»",
+        "channel": "GGG — game update",
+        "source_url": "https://steamstore-a.akamaihd.net/news/externalpost/steam_community_announcements/1851729137124912",
+    },
 )
 
 _LEAGUE_STARTS = {
     "Fate of the Vaal": date(2025, 12, 12),
     "Runes of Aldur": date(2026, 5, 29),
     "Forbidden Rites": date(2026, 9, 4),
+    "Conquerors of Wraeclast": date(2026, 12, 11),
 }
 _WINDOW_DAYS = 7
 
